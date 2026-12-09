@@ -264,6 +264,10 @@ class DeskFlowHost {
         bounds: d.bounds,
       })),
     });
+
+    if (cfg.autoMinimizeHost) {
+      setTimeout(() => window.deskflow.minimizeWindow(), 250);
+    }
   }
 
   getQualityConstraints(quality) {
@@ -349,7 +353,9 @@ class DeskFlowHost {
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'closed') {
+        if (pc.connectionState === 'connected') {
+          this.applyBitrate(session, session.quality);
+        } else if (pc.connectionState === 'closed') {
           this.closeSession(session.sessionId);
         }
       };

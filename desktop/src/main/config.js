@@ -49,6 +49,7 @@ class ConfigStore {
       lanDiscoveryEnabled: true,
       preventSleepDuringSession: true,
       minimizeToTray: true,
+      autoMinimizeHost: true,
       openAtLogin: false,
       mapMacCmdToCtrlOnWin: true,
       savedDesks: [],
@@ -92,6 +93,7 @@ class ConfigStore {
       lanDiscoveryEnabled: this.data.lanDiscoveryEnabled,
       preventSleepDuringSession: this.data.preventSleepDuringSession,
       minimizeToTray: this.data.minimizeToTray,
+      autoMinimizeHost: this.data.autoMinimizeHost,
       openAtLogin: this.data.openAtLogin,
       mapMacCmdToCtrlOnWin: this.data.mapMacCmdToCtrlOnWin,
       savedDesks: this.data.savedDesks.map((d) => ({
@@ -117,6 +119,7 @@ class ConfigStore {
       'lanDiscoveryEnabled',
       'preventSleepDuringSession',
       'minimizeToTray',
+      'autoMinimizeHost',
       'openAtLogin',
       'mapMacCmdToCtrlOnWin',
     ];

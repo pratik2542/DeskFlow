@@ -98,6 +98,11 @@
             </div>
           </div>
 
+          <div id="win-admin-box" class="unattended-actions" hidden>
+            <span class="hint">Control elevated / Admin windows</span>
+            <button type="button" id="btn-relaunch-admin" class="btn-secondary btn-compact">Restart as Admin</button>
+          </div>
+
           <!-- macOS Permissions Banner (hidden when both granted) -->
           <section id="permissions-panel" class="permissions-panel" aria-labelledby="perm-heading" hidden>
             <h3 id="perm-heading">macOS Host Permissions</h3>
@@ -333,6 +338,10 @@
       <label class="checkbox-row">
         <input type="checkbox" id="setting-minimize-tray">
         <span>Keep DeskFlow running in the system tray / menu bar when window closes</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="setting-auto-minimize-host">
+        <span>Automatically minimize this DeskFlow window when someone connects</span>
       </label>
       <label class="checkbox-row">
         <input type="checkbox" id="setting-open-at-login">

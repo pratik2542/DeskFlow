@@ -375,6 +375,26 @@ function registerIpc() {
       mainWindow.minimize();
     }
   });
+
+  ipcMain.handle('system:relaunch-admin', async () => {
+    if (process.platform !== 'win32') return false;
+    const { spawn } = require('child_process');
+    const exePath = process.execPath;
+    const args = process.defaultApp ? [path.resolve(__dirname, '..', '..')] : [];
+    const argList = args.length > 0 ? `-ArgumentList '${args[0].replace(/'/g, "''")}'` : '';
+    const cmd = `Start-Process -FilePath '${exePath.replace(/'/g, "''")}' ${argList} -Verb RunAs`;
+    const psExe = process.env.SystemRoot
+      ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : 'powershell.exe';
+    spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
+    isQuitting = true;
+    setTimeout(() => app.quit(), 400);
+    return true;
+  });
 }
 
 // Keep app single-instance

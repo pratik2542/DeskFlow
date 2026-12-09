@@ -626,20 +626,29 @@ class DeskFlowViewer {
 
   bindStageEvents() {
     const stage = this.stageEl;
+    let activeMouseButton = null;
+    let moveFlushTimer = null;
 
     stage.addEventListener('pointermove', (ev) => {
       if (this.viewOnly || !this.session) return;
       const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
       if (!pt) return;
-      this.pendingMove = pt;
-      if (!this.moveRaf) {
-        this.moveRaf = requestAnimationFrame(() => {
-          this.moveRaf = null;
-          if (this.pendingMove) {
+      const now = performance.now();
+      if (now - this.lastMoveSentAt >= 6) {
+        this.lastMoveSentAt = now;
+        this.pendingMove = null;
+        clearTimeout(moveFlushTimer);
+        this.sendPointerMove(pt.nx, pt.ny);
+      } else {
+        this.pendingMove = pt;
+        clearTimeout(moveFlushTimer);
+        moveFlushTimer = setTimeout(() => {
+          if (this.pendingMove && !this.viewOnly && this.session) {
+            this.lastMoveSentAt = performance.now();
             this.sendPointerMove(this.pendingMove.nx, this.pendingMove.ny);
             this.pendingMove = null;
           }
-        });
+        }, 7);
       }
     });
 
@@ -649,15 +658,39 @@ class DeskFlowViewer {
       if (this.viewOnly) return;
       const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
       if (!pt) return;
+      activeMouseButton = ev.button;
+      try {
+        stage.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
       this.sendControl({ t: 'down', nx: pt.nx, ny: pt.ny, btn: ev.button });
     });
 
-    stage.addEventListener('pointerup', (ev) => {
-      if (this.viewOnly || !this.session) return;
+    const releasePointer = (ev) => {
+      try {
+        if (stage.hasPointerCapture(ev.pointerId)) {
+          stage.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      if (this.viewOnly || !this.session) {
+        activeMouseButton = null;
+        return;
+      }
       const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
-      if (!pt) return;
-      this.sendControl({ t: 'up', nx: pt.nx, ny: pt.ny, btn: ev.button });
-    });
+      const btn = activeMouseButton !== null ? activeMouseButton : ev.button;
+      activeMouseButton = null;
+      if (pt) {
+        this.sendControl({ t: 'up', nx: pt.nx, ny: pt.ny, btn });
+      } else {
+        this.sendControl({ t: 'release_all' });
+      }
+    };
+
+    stage.addEventListener('pointerup', releasePointer);
+    stage.addEventListener('pointercancel', releasePointer);
 
     stage.addEventListener('contextmenu', (ev) => {
       if (this.session) ev.preventDefault();

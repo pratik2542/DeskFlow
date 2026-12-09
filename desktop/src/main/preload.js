@@ -52,5 +52,6 @@ contextBridge.exposeInMainWorld('deskflow', {
   // Window notification / bring to front or minimize
   focusWindow: () => ipcRenderer.send('window:focus'),
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
+  relaunchAsAdmin: () => ipcRenderer.invoke('system:relaunch-admin'),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
 });

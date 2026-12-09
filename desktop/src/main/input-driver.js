@@ -160,19 +160,34 @@ public static class DeskFlowWinInput {
     inp[0].U.ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags };
     SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
   }
-}
-"@
-[DeskFlowWinInput]::Init()
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-  if ($line.Length -eq 0) { continue }
-  $p = $line.Split(' ')
-  switch ($p[0]) {
-    'M' { if ($p.Length -ge 3) { [DeskFlowWinInput]::Move([int]$p[1], [int]$p[2]) } }
-    'B' { if ($p.Length -ge 5) { [DeskFlowWinInput]::MouseBtn([int]$p[1], [int]$p[2], [int]$p[3], $p[4] -eq '1') } }
-    'W' { if ($p.Length -ge 3) { [DeskFlowWinInput]::Wheel([int]$p[1], [int]$p[2]) } }
-    'K' { if ($p.Length -ge 3) { [DeskFlowWinInput]::Key([byte][int]$p[1], $p[2] -eq '1') } }
+
+  public static void Run() {
+    Init();
+    string line;
+    while ((line = Console.In.ReadLine()) != null) {
+      if (line.Length == 0) continue;
+      string[] p = line.Split(' ');
+      char cmd = p[0][0];
+      if (cmd == 'M' && p.Length >= 3) {
+        int x, y;
+        if (int.TryParse(p[1], out x) && int.TryParse(p[2], out y)) Move(x, y);
+      } else if (cmd == 'B' && p.Length >= 5) {
+        int x, y, btn;
+        if (int.TryParse(p[1], out x) && int.TryParse(p[2], out y) && int.TryParse(p[3], out btn)) {
+          MouseBtn(x, y, btn, p[4] == "1");
+        }
+      } else if (cmd == 'W' && p.Length >= 3) {
+        int dx, dy;
+        if (int.TryParse(p[1], out dx) && int.TryParse(p[2], out dy)) Wheel(dx, dy);
+      } else if (cmd == 'K' && p.Length >= 3) {
+        int vk;
+        if (int.TryParse(p[1], out vk)) Key((byte)vk, p[2] == "1");
+      }
+    }
   }
 }
+"@
+[DeskFlowWinInput]::Run()
 `;
       const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
       const psExe = process.env.SystemRoot

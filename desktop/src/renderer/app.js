@@ -52,6 +52,8 @@
   const btnViewOnly = document.getElementById('btn-view-only');
   const btnClipboardToggle = document.getElementById('btn-clipboard-toggle');
   const btnMinimizeHost = document.getElementById('btn-minimize-host');
+  const winAdminBox = document.getElementById('win-admin-box');
+  const btnRelaunchAdmin = document.getElementById('btn-relaunch-admin');
   const btnReleaseKeys = document.getElementById('btn-release-keys');
   const btnFullscreen = document.getElementById('btn-fullscreen');
   const btnDisconnectSession = document.getElementById('btn-disconnect-session');
@@ -558,6 +560,7 @@
     document.getElementById('setting-turn-cred').value = config.turnCredential || '';
     document.getElementById('setting-prevent-sleep').checked = Boolean(config.preventSleepDuringSession);
     document.getElementById('setting-minimize-tray').checked = Boolean(config.minimizeToTray);
+    document.getElementById('setting-auto-minimize-host').checked = Boolean(config.autoMinimizeHost);
     document.getElementById('setting-open-at-login').checked = Boolean(config.openAtLogin);
     document.getElementById('setting-lan-discovery').checked = Boolean(config.lanDiscoveryEnabled);
     document.getElementById('setting-map-cmd-ctrl').checked = Boolean(config.mapMacCmdToCtrlOnWin);
@@ -582,6 +585,7 @@
       turnCredential: document.getElementById('setting-turn-cred').value,
       preventSleepDuringSession: document.getElementById('setting-prevent-sleep').checked,
       minimizeToTray: document.getElementById('setting-minimize-tray').checked,
+      autoMinimizeHost: document.getElementById('setting-auto-minimize-host').checked,
       openAtLogin: document.getElementById('setting-open-at-login').checked,
       lanDiscoveryEnabled: document.getElementById('setting-lan-discovery').checked,
       mapMacCmdToCtrlOnWin: document.getElementById('setting-map-cmd-ctrl').checked,
@@ -639,6 +643,13 @@
     viewer.setClipboardEnabled(next);
     videoStage.focus({ preventScroll: true });
   });
+
+  if (window.deskflow.platform === 'win32') {
+    winAdminBox.hidden = false;
+    btnRelaunchAdmin.addEventListener('click', () => {
+      window.deskflow.relaunchAsAdmin();
+    });
+  }
 
   btnMinimizeHost.addEventListener('click', () => {
     viewer.minimizeHost();
