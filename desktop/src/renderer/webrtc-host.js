@@ -1,0 +1,581 @@
+'use strict';
+
+class DeskFlowHost {
+  constructor({ getConfig, sendSignal, onInteractivePrompt, onHostStateChange }) {
+    this.getConfig = getConfig;
+    this.sendSignal = sendSignal;
+    this.onInteractivePrompt = onInteractivePrompt;
+    this.onHostStateChange = onHostStateChange;
+
+    this.pendingChallenges = new Map(); // sessionId -> { nonce, fromId, transport, lanClientId, authMode }
+    this.sessions = new Map(); // sessionId -> sessionObj
+    this.unsubClipboard = null;
+  }
+
+  async handleSignal(msg) {
+    if (!msg || !msg.type) return;
+    const cfg = this.getConfig();
+
+    switch (msg.type) {
+      case 'connect-request': {
+        const sessionId = msg.sessionId;
+        const fromId = msg.fromId;
+        const transport = msg._lanClientId ? 'lan' : 'signaling';
+        const replyMeta = {
+          targetId: fromId,
+          sessionId,
+          _lanClientId: msg._lanClientId,
+        };
+
+        if (msg.authMode === 'unattended') {
+          if (!cfg.unattendedEnabled || !cfg.hasPassword) {
+            // Fall back to interactive prompt if unattended is disabled
+            await this.promptInteractive(msg, transport);
+            return;
+          }
+          const challenge = await window.deskflow.createAuthChallenge();
+          this.pendingChallenges.set(sessionId, {
+            nonce: challenge.nonce,
+            fromId,
+            fromName: msg.fromName || 'Remote Viewer',
+            fromPlatform: msg.fromPlatform || 'unknown',
+            transport,
+            lanClientId: msg._lanClientId || null,
+          });
+          this.sendSignal({
+            type: 'auth-challenge',
+            ...replyMeta,
+            nonce: challenge.nonce,
+            salt: challenge.salt,
+            alg: challenge.alg || 'pbkdf2',
+            hostName: cfg.deviceName,
+            hostPlatform: window.deskflow.platform,
+          });
+        } else {
+          await this.promptInteractive(msg, transport);
+        }
+        break;
+      }
+
+      case 'auth-response': {
+        const pending = this.pendingChallenges.get(msg.sessionId);
+        if (!pending) return;
+        const ok = await window.deskflow.verifyAuthResponse(pending.nonce, msg.signature);
+        this.pendingChallenges.delete(msg.sessionId);
+
+        if (!ok) {
+          this.sendSignal({
+            type: 'connect-reject',
+            targetId: pending.fromId,
+            sessionId: msg.sessionId,
+            _lanClientId: pending.lanClientId,
+            code: 'BAD_PASSWORD',
+            message: 'Incorrect unattended access password.',
+          });
+          return;
+        }
+
+        await this.acceptSession({
+          sessionId: msg.sessionId,
+          fromId: pending.fromId,
+          fromName: pending.fromName,
+          fromPlatform: pending.fromPlatform,
+          transport: pending.transport,
+          lanClientId: pending.lanClientId,
+          allowInput: true,
+          allowClipboard: true,
+        });
+        break;
+      }
+
+      case 'webrtc-offer': {
+        const session = this.sessions.get(msg.sessionId);
+        if (!session) return;
+        await this.handleOffer(session, msg.sdp);
+        break;
+      }
+
+      case 'webrtc-ice': {
+        const session = this.sessions.get(msg.sessionId);
+        if (!session || !session.pc || !msg.candidate) return;
+        try {
+          await session.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        } catch {
+          // ignore late/duplicate ICE candidate
+        }
+        break;
+      }
+
+      case 'relay-mode': {
+        const session = this.sessions.get(msg.sessionId);
+        if (!session) return;
+        if (msg.enabled) {
+          this.startRelayLoop(session);
+        } else {
+          this.stopRelayLoop(session);
+        }
+        break;
+      }
+
+      case 'relay-control': {
+        const session = this.sessions.get(msg.sessionId);
+        if (!session) return;
+        this.handleControlMessage(session, msg.payload);
+        break;
+      }
+
+      case 'session-end': {
+        this.closeSession(msg.sessionId);
+        break;
+      }
+
+      case 'lan-client-disconnected': {
+        for (const [sid, s] of this.sessions.entries()) {
+          if (s.lanClientId === msg._lanClientId) {
+            this.closeSession(sid);
+          }
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  async promptInteractive(msg, transport) {
+    window.deskflow.focusWindow();
+    const decision = await this.onInteractivePrompt({
+      fromId: msg.fromId,
+      fromName: msg.fromName || 'Remote Device',
+      fromPlatform: msg.fromPlatform || 'unknown',
+    });
+
+    if (!decision || !decision.accepted) {
+      this.sendSignal({
+        type: 'connect-reject',
+        targetId: msg.fromId,
+        sessionId: msg.sessionId,
+        _lanClientId: msg._lanClientId,
+        code: 'REJECTED',
+        message: 'Connection declined by the remote user.',
+      });
+      return;
+    }
+
+    await this.acceptSession({
+      sessionId: msg.sessionId,
+      fromId: msg.fromId,
+      fromName: msg.fromName || 'Remote Device',
+      fromPlatform: msg.fromPlatform || 'unknown',
+      transport,
+      lanClientId: msg._lanClientId || null,
+      allowInput: Boolean(decision.allowInput),
+      allowClipboard: Boolean(decision.allowClipboard),
+    });
+  }
+
+  async acceptSession(info) {
+    // Close any prior session from the same peer to avoid duplicate streams on reconnect
+    for (const [existingId, existing] of this.sessions.entries()) {
+      if (existing.fromId === info.fromId && existingId !== info.sessionId) {
+        this.closeSession(existingId);
+      }
+    }
+
+    const cfg = this.getConfig();
+    const displays = await window.deskflow.getDisplays();
+    const primary = displays.find((d) => d.isPrimary) || displays[0];
+    if (!primary || !primary.sourceId) {
+      this.sendSignal({
+        type: 'connect-reject',
+        targetId: info.fromId,
+        sessionId: info.sessionId,
+        _lanClientId: info.lanClientId,
+        code: 'NO_SCREEN',
+        message: 'Host could not capture any display. Check Screen Recording permissions.',
+      });
+      return;
+    }
+
+    const session = {
+      ...info,
+      displays,
+      activeDisplayId: primary.id,
+      stream: null,
+      pc: null,
+      videoSender: null,
+      controlChannel: null,
+      relayTimer: null,
+      relayVideoEl: null,
+      relayCanvas: null,
+      quality: 'auto',
+    };
+
+    try {
+      session.stream = await this.captureDisplayStream(primary.sourceId, 'auto');
+    } catch (err) {
+      this.sendSignal({
+        type: 'connect-reject',
+        targetId: info.fromId,
+        sessionId: info.sessionId,
+        _lanClientId: info.lanClientId,
+        code: 'CAPTURE_FAILED',
+        message: `Screen capture failed: ${err.message}`,
+      });
+      return;
+    }
+
+    this.sessions.set(info.sessionId, session);
+    await window.deskflow.setSessionPowerLock(true);
+    await window.deskflow.startClipboardSync();
+
+    if (!this.unsubClipboard) {
+      this.unsubClipboard = window.deskflow.onClipboardChange((text) => {
+        for (const s of this.sessions.values()) {
+          if (s.allowClipboard) {
+            this.sendControlToViewer(s, { t: 'clipboard', text });
+          }
+        }
+      });
+    }
+
+    this.onHostStateChange(this.getActiveSummary());
+
+    this.sendSignal({
+      type: 'connect-accept',
+      targetId: info.fromId,
+      sessionId: info.sessionId,
+      _lanClientId: info.lanClientId,
+      hostName: cfg.deviceName,
+      hostPlatform: window.deskflow.platform,
+      activeDisplayId: primary.id,
+      displays: displays.map((d) => ({
+        id: d.id,
+        index: d.index,
+        label: d.label,
+        isPrimary: d.isPrimary,
+        size: d.size,
+        bounds: d.bounds,
+      })),
+    });
+  }
+
+  getQualityConstraints(quality) {
+    switch (quality) {
+      case 'ultra':
+        return { maxFrameRate: 60, maxWidth: 3840, maxHeight: 2160, maxBitrate: 12_000_000 };
+      case 'balanced':
+        return { maxFrameRate: 30, maxWidth: 1920, maxHeight: 1200, maxBitrate: 5_000_000 };
+      case 'low':
+        return { maxFrameRate: 15, maxWidth: 1280, maxHeight: 800, maxBitrate: 1_500_000 };
+      case 'auto':
+      default:
+        return { maxFrameRate: 45, maxWidth: 2560, maxHeight: 1600, maxBitrate: 8_000_000 };
+    }
+  }
+
+  async captureDisplayStream(sourceId, quality) {
+    const q = this.getQualityConstraints(quality);
+    return navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        mandatory: {
+          chromeMediaSource: 'desktop',
+          chromeMediaSourceId: sourceId,
+          maxWidth: q.maxWidth,
+          maxHeight: q.maxHeight,
+          maxFrameRate: q.maxFrameRate,
+        },
+      },
+    });
+  }
+
+  async handleOffer(session, sdp) {
+    const cfg = this.getConfig();
+    if (!session.pc) {
+      const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+      session.pc = pc;
+
+      const track = session.stream.getVideoTracks()[0];
+      if (track) {
+        track.contentHint = 'detail';
+        session.videoSender = pc.addTrack(track, session.stream);
+        this.applyBitrate(session, session.quality);
+      }
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          this.sendSignal({
+            type: 'webrtc-ice',
+            targetId: session.fromId,
+            sessionId: session.sessionId,
+            _lanClientId: session.lanClientId,
+            candidate: ev.candidate,
+          });
+        }
+      };
+
+      pc.ondatachannel = (ev) => {
+        const ch = ev.channel;
+        if (ch.label === 'control') {
+          session.controlChannel = ch;
+        }
+        ch.onmessage = (msgEv) => {
+          let payload;
+          try {
+            payload = JSON.parse(msgEv.data);
+          } catch {
+            return;
+          }
+          this.handleControlMessage(session, payload);
+        };
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'closed') {
+          this.closeSession(session.sessionId);
+        }
+      };
+    }
+
+    await session.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    const answer = await session.pc.createAnswer();
+    await session.pc.setLocalDescription(answer);
+
+    this.sendSignal({
+      type: 'webrtc-answer',
+      targetId: session.fromId,
+      sessionId: session.sessionId,
+      _lanClientId: session.lanClientId,
+      sdp: session.pc.localDescription,
+    });
+  }
+
+  async applyBitrate(session, quality) {
+    if (!session.videoSender) return;
+    const { maxBitrate } = this.getQualityConstraints(quality);
+    try {
+      const params = session.videoSender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = maxBitrate;
+      await session.videoSender.setParameters(params);
+    } catch {
+      // ignore on platforms that restrict setParameters
+    }
+  }
+
+  sendControlToViewer(session, payload) {
+    if (session.controlChannel && session.controlChannel.readyState === 'open') {
+      try {
+        session.controlChannel.send(JSON.stringify(payload));
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    if (session.relayTimer) {
+      this.sendSignal({
+        type: 'relay-control',
+        targetId: session.fromId,
+        sessionId: session.sessionId,
+        _lanClientId: session.lanClientId,
+        payload,
+      });
+    }
+  }
+
+  async handleControlMessage(session, msg) {
+    if (!msg || !msg.t) return;
+
+    switch (msg.t) {
+      case 'move':
+      case 'down':
+      case 'up':
+      case 'wheel':
+      case 'key':
+        if (session.allowInput) {
+          window.deskflow.dispatchInput({
+            ...msg,
+            displayId: session.activeDisplayId,
+          });
+        }
+        break;
+
+      case 'release_all':
+        if (session.allowInput) {
+          window.deskflow.releaseAllInputs();
+        }
+        break;
+
+      case 'clipboard':
+        if (session.allowClipboard && typeof msg.text === 'string') {
+          window.deskflow.writeClipboard(msg.text);
+        }
+        break;
+
+      case 'ping':
+        this.sendControlToViewer(session, { t: 'pong', ts: msg.ts });
+        break;
+
+      case 'switch-display': {
+        const target = session.displays.find((d) => String(d.id) === String(msg.displayId));
+        if (!target || !target.sourceId) return;
+        try {
+          const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
+          const newTrack = newStream.getVideoTracks()[0];
+          if (newTrack) {
+            newTrack.contentHint = 'detail';
+            if (session.videoSender) {
+              await session.videoSender.replaceTrack(newTrack);
+            }
+            if (session.stream) {
+              for (const t of session.stream.getTracks()) t.stop();
+            }
+            session.stream = newStream;
+            session.activeDisplayId = target.id;
+            if (session.relayVideoEl) {
+              session.relayVideoEl.srcObject = newStream;
+            }
+          }
+        } catch (err) {
+          console.warn('[Host] Display switch failed:', err);
+        }
+        break;
+      }
+
+      case 'set-quality': {
+        session.quality = msg.quality || 'auto';
+        await this.applyBitrate(session, session.quality);
+        const target = session.displays.find((d) => String(d.id) === String(session.activeDisplayId));
+        if (target && target.sourceId) {
+          try {
+            const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
+            const newTrack = newStream.getVideoTracks()[0];
+            if (newTrack && session.videoSender) {
+              newTrack.contentHint = 'detail';
+              await session.videoSender.replaceTrack(newTrack);
+              if (session.stream) {
+                for (const t of session.stream.getTracks()) t.stop();
+              }
+              session.stream = newStream;
+              if (session.relayVideoEl) {
+                session.relayVideoEl.srcObject = newStream;
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  startRelayLoop(session) {
+    if (session.relayTimer || !session.stream) return;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = session.stream;
+    video.play().catch(() => {});
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    session.relayVideoEl = video;
+    session.relayCanvas = canvas;
+
+    session.relayTimer = setInterval(() => {
+      if (!video.videoWidth || !video.videoHeight) return;
+      const maxW = 1280;
+      const scale = Math.min(1, maxW / video.videoWidth);
+      const w = Math.round(video.videoWidth * scale);
+      const h = Math.round(video.videoHeight * scale);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      ctx.drawImage(video, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/webp', 0.65);
+      this.sendSignal({
+        type: 'relay-frame',
+        targetId: session.fromId,
+        sessionId: session.sessionId,
+        _lanClientId: session.lanClientId,
+        dataUrl,
+      });
+    }, 85); // ~12 FPS fallback relay when UDP/WebRTC is completely blocked
+  }
+
+  stopRelayLoop(session) {
+    if (session.relayTimer) {
+      clearInterval(session.relayTimer);
+      session.relayTimer = null;
+    }
+    if (session.relayVideoEl) {
+      session.relayVideoEl.srcObject = null;
+      session.relayVideoEl = null;
+    }
+    session.relayCanvas = null;
+  }
+
+  closeSession(sessionId) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    this.stopRelayLoop(session);
+
+    if (session.pc) {
+      try {
+        session.pc.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (session.stream) {
+      for (const t of session.stream.getTracks()) t.stop();
+    }
+    window.deskflow.releaseAllInputs();
+
+    if (this.sessions.size === 0) {
+      window.deskflow.setSessionPowerLock(false);
+      window.deskflow.stopClipboardSync();
+      if (this.unsubClipboard) {
+        this.unsubClipboard();
+        this.unsubClipboard = null;
+      }
+    }
+    this.onHostStateChange(this.getActiveSummary());
+  }
+
+  closeAll() {
+    for (const sid of Array.from(this.sessions.keys())) {
+      const s = this.sessions.get(sid);
+      if (s) {
+        this.sendSignal({
+          type: 'session-end',
+          targetId: s.fromId,
+          sessionId: sid,
+          _lanClientId: s.lanClientId,
+        });
+      }
+      this.closeSession(sid);
+    }
+  }
+
+  getActiveSummary() {
+    const list = Array.from(this.sessions.values());
+    if (list.length === 0) return { active: false, peerLabel: '' };
+    return {
+      active: true,
+      peerLabel: list.map((s) => `${s.fromName} (${s.fromId})`).join(', '),
+    };
+  }
+}
+
+window.DeskFlowHost = DeskFlowHost;

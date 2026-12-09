@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#e11d48">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>DeskFlow — Mobile &amp; Web Remote</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/mobile.css">
+</head>
+<body>
+  <div class="shell">
+    <header id="mobile-header" class="header">
+      <div class="brand">
+        <img src="/icon-192.png" alt="" width="28" height="28" class="brand-icon">
+        <span class="brand-title">DeskFlow</span>
+        <span class="badge-ok">No Limit</span>
+      </div>
+      <button type="button" id="btn-install-pwa" class="btn-secondary" hidden>Install App</button>
+    </header>
+
+    <main id="connect-screen" class="connect-screen">
+      <section class="card" aria-labelledby="connect-title">
+        <h1 id="connect-title">Connect to Your Computer</h1>
+        <p id="mode-hint" class="hint">Works on iPhone, Android, and any browser with zero time limits.</p>
+
+        <form id="mobile-connect-form" class="form">
+          <label class="field" id="target-id-field">
+            <span>Remote DeskFlow ID</span>
+            <input type="tel" id="input-target-id" placeholder="482 910 374" autocomplete="off" inputmode="numeric">
+          </label>
+
+          <label class="field">
+            <span>Unattended Password</span>
+            <input type="password" id="input-password" placeholder="Password (if set)" autocomplete="current-password">
+          </label>
+
+          <label class="field" id="server-secret-field">
+            <span>Server Secret (optional)</span>
+            <input type="password" id="input-secret" placeholder="Leave blank if none" autocomplete="off">
+          </label>
+
+          <button type="submit" id="btn-mobile-connect" class="btn-primary">Connect Now</button>
+        </form>
+        <p id="mobile-error" class="error-text" role="alert" hidden></p>
+      </section>
+
+      <section class="card" aria-labelledby="recent-title">
+        <h2 id="recent-title">Recent Computers</h2>
+        <div id="recent-list" class="recent-list">
+          <p class="hint">Your recent computers will appear here for 1-tap connect.</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="install-tip-title">
+        <h2 id="install-tip-title">Install on Your Phone</h2>
+        <p class="hint">
+          On <strong>iPhone Safari</strong>: tap Share &rarr; <strong>Add to Home Screen</strong>.<br>
+          On <strong>Android Chrome</strong>: tap Menu &rarr; <strong>Install App</strong>.
+        </p>
+      </section>
+    </main>
+
+    <main id="viewer-screen" class="viewer-screen" hidden>
+      <div class="viewer-bar" role="toolbar" aria-label="Session controls">
+        <div class="bar-left">
+          <span id="viewer-host-name" class="host-name">Remote PC</span>
+          <span id="viewer-stats" class="stats mono">00:00:00</span>
+        </div>
+        <div class="bar-right">
+          <select id="viewer-monitor" aria-label="Display">
+            <option value="0">Display 1</option>
+          </select>
+          <button type="button" id="btn-touch-mode" class="btn-chip" aria-pressed="true">Trackpad</button>
+          <button type="button" id="btn-zoom" class="btn-chip">1x</button>
+          <button type="button" id="btn-keyboard" class="btn-chip">Keyboard</button>
+          <button type="button" id="btn-viewer-disconnect" class="btn-danger">End</button>
+        </div>
+      </div>
+
+      <div id="touch-stage" class="touch-stage">
+        <video id="viewer-video" class="viewer-media" autoplay playsinline muted></video>
+        <canvas id="viewer-canvas" class="viewer-media" hidden></canvas>
+        <div id="virtual-cursor" class="virtual-cursor" hidden></div>
+
+        <div id="viewer-overlay" class="overlay" hidden>
+          <div class="overlay-box">
+            <div class="spinner" aria-hidden="true"></div>
+            <h2 id="viewer-overlay-title">Connecting...</h2>
+            <p id="viewer-overlay-sub" class="hint">Establishing remote stream</p>
+            <button type="button" id="btn-overlay-cancel" class="btn-secondary">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Hidden input to summon phone software keyboard -->
+      <input type="text" id="mobile-kbd-sink" class="kbd-sink" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Remote keyboard input">
+
+      <div class="shortcut-dock" role="toolbar" aria-label="Quick keys">
+        <button type="button" class="key-pill" data-code="Escape">Esc</button>
+        <button type="button" class="key-pill" data-code="Tab">Tab</button>
+        <button type="button" class="key-pill" data-code="Enter">Enter</button>
+        <button type="button" class="key-pill" data-code="Backspace">Del</button>
+        <button type="button" class="key-pill" data-mod="ctrl">Ctrl</button>
+        <button type="button" class="key-pill" data-mod="cmd">Cmd/Win</button>
+        <button type="button" class="key-pill" data-mod="alt">Alt</button>
+        <button type="button" class="key-pill" data-code="ArrowUp">&#8593;</button>
+        <button type="button" class="key-pill" data-code="ArrowDown">&#8595;</button>
+        <button type="button" class="key-pill" data-code="ArrowLeft">&#8592;</button>
+        <button type="button" class="key-pill" data-code="ArrowRight">&#8594;</button>
+        <button type="button" class="key-pill" id="btn-right-click">Right Click</button>
+      </div>
+    </main>
+  </div>
+
+  <script src="/crypto.js"></script>
+  <script src="/mobile.js"></script>
+</body>
+</html>

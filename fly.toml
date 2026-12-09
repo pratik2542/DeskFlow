@@ -1,0 +1,11 @@
+app = "deskflow-signaling"
+primary_region = "iad"
+
+[build]
+  dockerfile = "server/Dockerfile"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = false
+  min_machines_running = 1

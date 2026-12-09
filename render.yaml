@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: deskflow-signaling
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node index.js
+    healthCheckPath: /health
+    envVars:
+      - key: DESKFLOW_SERVER_SECRET
+        generateValue: true

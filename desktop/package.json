@@ -1,0 +1,81 @@
+{
+  "name": "deskflow-desktop",
+  "version": "1.0.0",
+  "author": "DeskFlow",
+  "private": true,
+  "description": "DeskFlow cross-platform remote desktop host & viewer",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:native": "node scripts/build-native.js",
+    "sync:pwa": "node scripts/sync-pwa.js",
+    "prepack": "npm run build:native && npm run sync:pwa",
+    "dist:mac": "npm run prepack && electron-builder --mac",
+    "dist:win": "npm run sync:pwa && electron-builder --win",
+    "dist:linux": "npm run sync:pwa && electron-builder --linux",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.deskflow.remote",
+    "productName": "DeskFlow",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "native/bin/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "native/bin",
+        "to": "native/bin",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "assets/pwa",
+        "to": "pwa",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "assets/icon.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "extendInfo": {
+        "NSScreenCaptureUsageDescription": "DeskFlow needs screen recording permission to stream your display to your authorized remote devices.",
+        "NSAppleEventsUsageDescription": "DeskFlow needs accessibility control permission to forward mouse and keyboard input."
+      }
+    },
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility"
+    }
+  }
+}

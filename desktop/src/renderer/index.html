@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>DeskFlow — Unlimited Remote Desktop</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Title / Navigation Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2.5"></rect>
+            <path d="M8 21h8"></path>
+            <path d="M12 17v4"></path>
+            <polygon points="9,7 16,10 9,13" fill="currentColor" stroke="none"></polygon>
+          </svg>
+        </span>
+        <span class="brand-name">DeskFlow</span>
+        <span class="badge badge-unlimited">No Time Limit</span>
+      </div>
+
+      <nav class="topbar-actions" aria-label="Workspace controls">
+        <div id="signaling-pill" class="status-pill status-connecting" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="signaling-status-text">Connecting...</span>
+        </div>
+        <button type="button" id="btn-theme" class="btn-icon" aria-label="Toggle color theme" title="Toggle theme">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+        <button type="button" id="btn-open-settings" class="btn-secondary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Dashboard View -->
+    <main id="dashboard-view" class="dashboard">
+      <h1 class="sr-only">DeskFlow Dashboard</h1>
+
+      <div class="dashboard-grid">
+        <!-- Left Column: This Desk -->
+        <section class="card this-desk-card" aria-labelledby="this-desk-heading">
+          <div class="card-header">
+            <h2 id="this-desk-heading">This Desk</h2>
+            <span id="host-session-badge" class="badge badge-neutral" hidden>Hosting Live</span>
+          </div>
+
+          <p class="field-label">Your DeskFlow Address</p>
+          <div class="id-display-row">
+            <output id="my-device-id" class="device-id-value">--- --- ---</output>
+            <button type="button" id="btn-copy-id" class="btn-secondary btn-compact">Copy</button>
+          </div>
+
+          <div class="meta-rows">
+            <div class="meta-row">
+              <span class="meta-label">Device Name</span>
+              <span id="my-device-name" class="meta-value">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">Direct LAN IP</span>
+              <span id="my-lan-ips" class="meta-value mono">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">Phone / Browser URL</span>
+              <span id="my-phone-url" class="meta-value mono">—</span>
+            </div>
+          </div>
+
+          <hr class="divider">
+
+          <div class="unattended-box">
+            <div class="unattended-header">
+              <div>
+                <h3>Unattended Access</h3>
+                <p class="hint">Connect anytime without clicking Accept on this PC.</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="toggle-unattended">
+                <span class="switch-track" aria-hidden="true"></span>
+                <span class="sr-only">Enable unattended access</span>
+              </label>
+            </div>
+            <div class="unattended-actions">
+              <span id="password-status-text" class="hint">No password set</span>
+              <button type="button" id="btn-set-password" class="btn-secondary btn-compact">Set Password</button>
+            </div>
+          </div>
+
+          <!-- macOS Permissions Banner (hidden when both granted) -->
+          <section id="permissions-panel" class="permissions-panel" aria-labelledby="perm-heading" hidden>
+            <h3 id="perm-heading">macOS Host Permissions</h3>
+            <p class="hint">Required to stream your screen and accept remote mouse/keyboard control.</p>
+            <div class="perm-list">
+              <div class="perm-item">
+                <span>Screen Recording</span>
+                <button type="button" id="btn-perm-screen" class="btn-secondary btn-compact">Grant</button>
+              </div>
+              <div class="perm-item">
+                <span>Accessibility Control</span>
+                <button type="button" id="btn-perm-ax" class="btn-secondary btn-compact">Grant</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Active Incoming Host Session Banner -->
+          <section id="active-host-banner" class="host-active-banner" hidden>
+            <div>
+              <strong>Remote Viewer Connected</strong>
+              <p id="active-host-peer" class="hint">Controlling this machine</p>
+            </div>
+            <button type="button" id="btn-stop-hosting" class="btn-danger btn-compact">Disconnect</button>
+          </section>
+        </section>
+
+        <!-- Right Column: Connect + Saved Desks + LAN Discovery -->
+        <div class="right-column">
+          <section class="card connect-card" aria-labelledby="connect-heading">
+            <h2 id="connect-heading">Connect to Remote Desk</h2>
+            <p class="hint">Enter a 9-digit DeskFlow ID (anywhere) or a local IP like <code>192.168.1.42</code> (same network).</p>
+
+            <form id="connect-form" class="connect-form">
+              <label for="remote-address-input" class="sr-only">Remote Desk ID or LAN IP</label>
+              <input
+                type="text"
+                id="remote-address-input"
+                class="address-input"
+                placeholder="e.g. 482 910 374 or 192.168.1.50"
+                autocomplete="off"
+                spellcheck="false"
+                required
+              >
+              <div class="connect-buttons">
+                <button type="submit" id="btn-connect" class="btn-primary">Connect</button>
+                <button type="button" id="btn-connect-interactive" class="btn-secondary" title="Ask the remote screen to accept manually instead of password">Request Accept</button>
+              </div>
+            </form>
+            <p id="connect-error-msg" class="error-text" role="alert" hidden></p>
+          </section>
+
+          <section class="card" aria-labelledby="lan-heading">
+            <div class="card-header">
+              <h2 id="lan-heading">Same Network (LAN)</h2>
+              <span class="hint">Zero-latency direct discovery</span>
+            </div>
+            <div id="lan-peers-list" class="desk-list">
+              <p class="empty-state">Scanning local Wi-Fi / Ethernet for DeskFlow devices...</p>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="saved-heading">
+            <div class="card-header">
+              <h2 id="saved-heading">Saved &amp; Recent Desks</h2>
+              <span class="hint">Auto-reconnect ready</span>
+            </div>
+            <div id="saved-desks-list" class="desk-list">
+              <p class="empty-state">No saved desks yet. Connect to a computer and it will appear here.</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- Active Remote Viewer Session View -->
+    <main id="session-view" class="session-view" hidden>
+      <div class="session-toolbar" role="toolbar" aria-label="Remote session controls">
+        <div class="toolbar-group">
+          <span id="session-peer-label" class="toolbar-title">Remote PC</span>
+          <span id="session-transport-badge" class="badge badge-live">P2P WebRTC</span>
+          <span id="session-metrics" class="toolbar-metrics mono">00:00:00 · -- ms</span>
+        </div>
+
+        <div class="toolbar-group">
+          <label class="toolbar-select-wrap">
+            <span class="sr-only">Monitor</span>
+            <select id="select-monitor" class="toolbar-select" aria-label="Remote monitor">
+              <option value="0">Display 1</option>
+            </select>
+          </label>
+
+          <label class="toolbar-select-wrap">
+            <span class="sr-only">Stream quality</span>
+            <select id="select-quality" class="toolbar-select" aria-label="Stream quality">
+              <option value="auto" selected>Auto (Smooth)</option>
+              <option value="ultra">Ultra 60 FPS</option>
+              <option value="balanced">Balanced 30 FPS</option>
+              <option value="low">Low Bandwidth 15 FPS</option>
+            </select>
+          </label>
+
+          <label class="toolbar-select-wrap">
+            <span class="sr-only">View scaling</span>
+            <select id="select-scale" class="toolbar-select" aria-label="View scaling">
+              <option value="fit" selected>Fit Window</option>
+              <option value="actual">Original 1:1</option>
+            </select>
+          </label>
+
+          <button type="button" id="btn-view-only" class="btn-toolbar" aria-pressed="false" title="Lock mouse and keyboard sending">Control On</button>
+          <button type="button" id="btn-clipboard-toggle" class="btn-toolbar" aria-pressed="true" title="Toggle bidirectional clipboard sync">Clipboard</button>
+          <button type="button" id="btn-release-keys" class="btn-toolbar" title="Release any stuck modifier keys">Unstick Keys</button>
+          <button type="button" id="btn-fullscreen" class="btn-toolbar" title="Toggle fullscreen">Fullscreen</button>
+          <button type="button" id="btn-disconnect-session" class="btn-danger btn-compact">Disconnect</button>
+        </div>
+      </div>
+
+      <div id="video-stage" class="video-stage" tabindex="0" aria-label="Remote desktop screen">
+        <video id="remote-video" class="remote-video" autoplay playsinline muted></video>
+        <canvas id="relay-canvas" class="remote-video" hidden></canvas>
+
+        <!-- Auto-reconnect / Connecting Overlay -->
+        <div id="session-overlay" class="session-overlay" hidden>
+          <div class="overlay-card">
+            <div class="spinner" aria-hidden="true"></div>
+            <h2 id="overlay-title">Connecting...</h2>
+            <p id="overlay-subtitle" class="hint">Negotiating peer-to-peer stream</p>
+            <button type="button" id="btn-cancel-reconnect" class="btn-secondary">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Native Modal Dialogs -->
+  <dialog id="password-dialog" aria-labelledby="password-dialog-title">
+    <h1 id="password-dialog-title">Enter Remote Password</h1>
+    <p id="password-dialog-desc" class="hint">Enter the unattended access password for this remote computer.</p>
+    <form method="dialog" id="password-dialog-form" class="dialog-form">
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="remote-password-input" autocomplete="current-password" autofocus required>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="save-password-checkbox" checked>
+        <span>Save password securely (encrypted) for instant reconnect</span>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" formnovalidate class="btn-secondary">Cancel</button>
+        <button type="submit" value="connect" class="btn-primary">Connect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="set-password-dialog" aria-labelledby="set-password-title">
+    <h1 id="set-password-title">Set Unattended Access Password</h1>
+    <p class="hint">Use this password to connect to this computer anytime without manual approval.</p>
+    <form method="dialog" id="set-password-form" class="dialog-form">
+      <label class="field">
+        <span>New Unattended Password</span>
+        <input type="password" id="new-unattended-password" autocomplete="new-password" minlength="4" autofocus required>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" formnovalidate class="btn-secondary">Cancel</button>
+        <button type="submit" value="clear" formnovalidate class="btn-danger">Disable Password</button>
+        <button type="submit" value="save" class="btn-primary">Save Password</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="incoming-dialog" closedby="none" aria-labelledby="incoming-dialog-title">
+    <h1 id="incoming-dialog-title">Incoming Connection Request</h1>
+    <p id="incoming-dialog-desc" class="hint">A remote device wants to view and control your desktop.</p>
+    <form method="dialog" class="dialog-form">
+      <label class="checkbox-row">
+        <input type="checkbox" id="allow-input-checkbox" checked>
+        <span>Allow mouse &amp; keyboard control</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="allow-clipboard-checkbox" checked>
+        <span>Allow clipboard sync</span>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="reject" autofocus class="btn-danger">Reject</button>
+        <button type="submit" value="accept" class="btn-primary">Accept</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
+    <h1 id="settings-dialog-title">DeskFlow Settings</h1>
+    <form method="dialog" id="settings-form" class="dialog-form">
+      <label class="field">
+        <span>Device Display Name</span>
+        <input type="text" id="setting-device-name" maxlength="64" autofocus required>
+      </label>
+      <label class="field">
+        <span>Signaling Server URL (for connecting outside home Wi-Fi)</span>
+        <input type="url" id="setting-signaling-url" placeholder="wss://your-server.example.com or ws://localhost:8787">
+      </label>
+      <label class="field">
+        <span>Signaling Server Secret (optional)</span>
+        <input type="password" id="setting-server-secret" autocomplete="off" placeholder="Leave blank if server has no secret">
+      </label>
+
+      <details class="settings-details">
+        <summary>TURN Relay Server (optional, for strict corporate/mobile networks)</summary>
+        <div class="details-body">
+          <label class="field">
+            <span>TURN URL</span>
+            <input type="text" id="setting-turn-url" placeholder="turn:turn.example.com:3478">
+          </label>
+          <label class="field">
+            <span>TURN Username</span>
+            <input type="text" id="setting-turn-user">
+          </label>
+          <label class="field">
+            <span>TURN Credential</span>
+            <input type="password" id="setting-turn-cred" autocomplete="off">
+          </label>
+        </div>
+      </details>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="setting-prevent-sleep">
+        <span>Prevent this computer from sleeping while hosting a remote session</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="setting-minimize-tray">
+        <span>Keep DeskFlow running in the system tray / menu bar when window closes</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="setting-open-at-login">
+        <span>Start DeskFlow automatically when computer boots (recommended for home PC)</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="setting-lan-discovery">
+        <span>Enable automatic same-network (LAN) discovery</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="setting-map-cmd-ctrl">
+        <span>Map Cmd &harr; Ctrl when connecting between macOS and Windows/Linux</span>
+      </label>
+
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" formnovalidate class="btn-secondary">Cancel</button>
+        <button type="submit" value="save" class="btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="webrtc-host.js"></script>
+  <script src="webrtc-viewer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

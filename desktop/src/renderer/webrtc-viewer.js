@@ -1,0 +1,729 @@
+'use strict';
+
+class DeskFlowViewer {
+  constructor({
+    videoEl,
+    canvasEl,
+    stageEl,
+    getConfig,
+    sendSignal,
+    onRequestPassword,
+    onStatusUpdate,
+    onDisplaysUpdate,
+    onSessionEnded,
+  }) {
+    this.videoEl = videoEl;
+    this.canvasEl = canvasEl;
+    this.stageEl = stageEl;
+    this.getConfig = getConfig;
+    this.sendSignal = sendSignal;
+    this.onRequestPassword = onRequestPassword;
+    this.onStatusUpdate = onStatusUpdate;
+    this.onDisplaysUpdate = onDisplaysUpdate;
+    this.onSessionEnded = onSessionEnded;
+
+    this.session = null;
+    this.pc = null;
+    this.controlChannel = null;
+    this.pointerChannel = null;
+    this.viewOnly = false;
+    this.clipboardEnabled = true;
+    this.relayMode = false;
+
+    this.uptimeTimer = null;
+    this.pingTimer = null;
+    this.iceRestartTimer = null;
+    this.reconnectTimer = null;
+    this.unsubClipboard = null;
+    this.startTime = 0;
+    this.lastRttMs = null;
+    this.lastMoveSentAt = 0;
+    this.pendingMove = null;
+    this.moveRaf = null;
+
+    this.bindStageEvents();
+  }
+
+  async startSession({ targetSpec, authMode = 'unattended', explicitPassword = '' }) {
+    this.cleanupConnection(false);
+
+    const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let lanWs = null;
+
+    this.session = {
+      sessionId,
+      targetSpec,
+      authMode,
+      password: explicitPassword,
+      hostName: targetSpec.label || targetSpec.deviceId || 'Remote PC',
+      hostPlatform: 'unknown',
+      lanWs: null,
+      userCancelled: false,
+      connectedOnce: false,
+      reconnectAttempts: 0,
+    };
+
+    this.startTime = Date.now();
+    this.onStatusUpdate({
+      phase: 'connecting',
+      title: 'Connecting...',
+      subtitle: targetSpec.mode === 'lan'
+        ? `Connecting directly over LAN to ${targetSpec.label}`
+        : `Reaching ${targetSpec.label} via signaling server`,
+      transportLabel: targetSpec.mode === 'lan' ? 'LAN Direct' : 'P2P WebRTC',
+      peerLabel: this.session.hostName,
+    });
+
+    if (targetSpec.mode === 'lan') {
+      try {
+        lanWs = await this.openLanWebSocket(targetSpec.wsUrl);
+        this.session.lanWs = lanWs;
+      } catch (err) {
+        this.handleConnectionLost(`Could not reach ${targetSpec.label}: ${err.message}`);
+        return;
+      }
+    }
+
+    this.sendSessionSignal({
+      type: 'connect-request',
+      targetId: targetSpec.deviceId || 'lan-host',
+      sessionId,
+      authMode,
+    });
+  }
+
+  openLanWebSocket(wsUrl) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const timeout = setTimeout(() => {
+        ws.close();
+        reject(new Error('LAN connection timed out'));
+      }, 5000);
+
+      ws.onopen = () => {
+        clearTimeout(timeout);
+        resolve(ws);
+      };
+      ws.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error('Connection refused'));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          this.handleSignal(msg);
+        } catch {
+          // ignore
+        }
+      };
+      ws.onclose = () => {
+        if (this.session && this.session.lanWs === ws && !this.session.userCancelled) {
+          this.handleConnectionLost('LAN link interrupted. Reconnecting...');
+        }
+      };
+    });
+  }
+
+  sendSessionSignal(payload) {
+    if (!this.session) return;
+    if (this.session.lanWs && this.session.lanWs.readyState === WebSocket.OPEN) {
+      this.session.lanWs.send(JSON.stringify(payload));
+      return;
+    }
+    this.sendSignal(payload);
+  }
+
+  async handleSignal(msg) {
+    if (!this.session || !msg || !msg.type) return;
+    if (msg.sessionId && msg.sessionId !== this.session.sessionId) return;
+
+    switch (msg.type) {
+      case 'auth-challenge': {
+        this.session.hostName = msg.hostName || this.session.hostName;
+        this.session.hostPlatform = msg.hostPlatform || 'unknown';
+        const deskKey = this.session.targetSpec.deviceId || this.session.targetSpec.wsUrl;
+
+        let password = this.session.password;
+        if (!password) {
+          password = await window.deskflow.getDeskPassword(deskKey);
+        }
+        if (!password) {
+          const prompted = await this.onRequestPassword({
+            hostName: this.session.hostName,
+            deskKey,
+          });
+          if (!prompted) {
+            this.disconnect(true);
+            return;
+          }
+          password = prompted.password;
+          this.session.password = password;
+          this.session.savePasswordChoice = prompted.save;
+        }
+
+        const signature = await window.deskflow.signAuthChallenge(
+          msg.nonce,
+          msg.salt,
+          password,
+          msg.alg || 'pbkdf2'
+        );
+        this.sendSessionSignal({
+          type: 'auth-response',
+          targetId: this.session.targetSpec.deviceId || 'lan-host',
+          sessionId: this.session.sessionId,
+          signature,
+        });
+        break;
+      }
+
+      case 'connect-reject': {
+        if (msg.code === 'BAD_PASSWORD') {
+          this.session.password = '';
+          const deskKey = this.session.targetSpec.deviceId || this.session.targetSpec.wsUrl;
+          await window.deskflow.saveDesk({ target: deskKey, password: null });
+          // Re-prompt cleanly
+          const prompted = await this.onRequestPassword({
+            hostName: this.session.hostName,
+            deskKey,
+            errorText: 'Incorrect password. Please try again.',
+          });
+          if (prompted) {
+            this.session.password = prompted.password;
+            this.session.savePasswordChoice = prompted.save;
+            this.sendSessionSignal({
+              type: 'connect-request',
+              targetId: this.session.targetSpec.deviceId || 'lan-host',
+              sessionId: this.session.sessionId,
+              authMode: 'unattended',
+            });
+            return;
+          }
+        }
+        this.disconnect(true, msg.message || 'Connection rejected.');
+        break;
+      }
+
+      case 'connect-error': {
+        if (this.session.connectedOnce && !this.session.userCancelled) {
+          this.handleConnectionLost(msg.message || 'Host temporarily unreachable. Retrying...');
+        } else {
+          this.handleConnectionLost(msg.message || 'Could not connect.');
+        }
+        break;
+      }
+
+      case 'connect-accept': {
+        this.session.hostName = msg.hostName || this.session.hostName;
+        this.session.hostPlatform = msg.hostPlatform || 'unknown';
+        this.session.connectedOnce = true;
+        this.session.reconnectAttempts = 0;
+
+        const deskKey = this.session.targetSpec.deviceId || this.session.targetSpec.wsUrl;
+        await window.deskflow.saveDesk({
+          target: deskKey,
+          label: this.session.hostName,
+          platform: this.session.hostPlatform,
+          password: this.session.savePasswordChoice ? this.session.password : undefined,
+        });
+
+        this.onDisplaysUpdate(msg.displays || [], msg.activeDisplayId);
+        await this.startWebRTC();
+        break;
+      }
+
+      case 'webrtc-answer': {
+        if (!this.pc || !msg.sdp) return;
+        await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        break;
+      }
+
+      case 'webrtc-ice': {
+        if (!this.pc || !msg.candidate) return;
+        try {
+          await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        } catch {
+          // ignore
+        }
+        break;
+      }
+
+      case 'relay-frame': {
+        this.renderRelayFrame(msg.dataUrl);
+        break;
+      }
+
+      case 'relay-control': {
+        this.handleIncomingControl(msg.payload);
+        break;
+      }
+
+      case 'session-end': {
+        this.disconnect(true, 'Remote host ended the session.');
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  async startWebRTC() {
+    const cfg = this.getConfig();
+    if (this.pc) {
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    this.relayMode = false;
+    this.videoEl.hidden = false;
+    this.canvasEl.hidden = true;
+
+    const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+    this.pc = pc;
+
+    pc.addTransceiver('video', { direction: 'recvonly' });
+
+    const controlCh = pc.createDataChannel('control', { ordered: true });
+    const pointerCh = pc.createDataChannel('pointer', { ordered: false, maxRetransmits: 0 });
+    this.controlChannel = controlCh;
+    this.pointerChannel = pointerCh;
+
+    controlCh.onopen = () => {
+      this.startHeartbeatAndClipboard();
+    };
+    controlCh.onmessage = (ev) => {
+      try {
+        this.handleIncomingControl(JSON.parse(ev.data));
+      } catch {
+        // ignore
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      const [stream] = ev.streams;
+      if (stream) {
+        this.videoEl.srcObject = stream;
+        this.videoEl.play().catch(() => {});
+      }
+      this.onStatusUpdate({
+        phase: 'connected',
+        transportLabel: this.session.targetSpec.mode === 'lan' ? 'LAN P2P' : 'P2P WebRTC',
+        peerLabel: this.session.hostName,
+      });
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        this.sendSessionSignal({
+          type: 'webrtc-ice',
+          targetId: this.session.targetSpec.deviceId || 'lan-host',
+          sessionId: this.session.sessionId,
+          candidate: ev.candidate,
+        });
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (!this.session || this.session.userCancelled) return;
+      const state = pc.iceConnectionState;
+
+      if (state === 'connected' || state === 'completed') {
+        clearTimeout(this.iceRestartTimer);
+        this.onStatusUpdate({
+          phase: 'connected',
+          transportLabel: this.session.targetSpec.mode === 'lan' ? 'LAN P2P' : 'P2P WebRTC',
+          peerLabel: this.session.hostName,
+        });
+      } else if (state === 'disconnected') {
+        clearTimeout(this.iceRestartTimer);
+        this.iceRestartTimer = setTimeout(() => {
+          this.triggerIceRestart();
+        }, 3500);
+      } else if (state === 'failed') {
+        // Switch automatically to WebSocket Frame Relay Fallback so session stays alive!
+        this.activateRelayFallback();
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    this.sendSessionSignal({
+      type: 'webrtc-offer',
+      targetId: this.session.targetSpec.deviceId || 'lan-host',
+      sessionId: this.session.sessionId,
+      sdp: pc.localDescription,
+    });
+  }
+
+  async triggerIceRestart() {
+    if (!this.pc || !this.session || this.session.userCancelled) return;
+    try {
+      const offer = await this.pc.createOffer({ iceRestart: true });
+      await this.pc.setLocalDescription(offer);
+      this.sendSessionSignal({
+        type: 'webrtc-offer',
+        targetId: this.session.targetSpec.deviceId || 'lan-host',
+        sessionId: this.session.sessionId,
+        sdp: this.pc.localDescription,
+      });
+    } catch {
+      this.activateRelayFallback();
+    }
+  }
+
+  activateRelayFallback() {
+    if (!this.session || this.relayMode) return;
+    this.relayMode = true;
+    this.videoEl.hidden = true;
+    this.canvasEl.hidden = false;
+
+    this.sendSessionSignal({
+      type: 'relay-mode',
+      targetId: this.session.targetSpec.deviceId || 'lan-host',
+      sessionId: this.session.sessionId,
+      enabled: true,
+    });
+
+    this.startHeartbeatAndClipboard();
+    this.onStatusUpdate({
+      phase: 'connected',
+      transportLabel: 'WS Relay Fallback',
+      peerLabel: this.session.hostName,
+    });
+  }
+
+  renderRelayFrame(dataUrl) {
+    if (!dataUrl || !this.canvasEl) return;
+    const img = new Image();
+    img.onload = () => {
+      if (this.canvasEl.width !== img.width || this.canvasEl.height !== img.height) {
+        this.canvasEl.width = img.width;
+        this.canvasEl.height = img.height;
+      }
+      const ctx = this.canvasEl.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+    };
+    img.src = dataUrl;
+  }
+
+  startHeartbeatAndClipboard() {
+    clearInterval(this.uptimeTimer);
+    clearInterval(this.pingTimer);
+
+    this.uptimeTimer = setInterval(() => {
+      if (!this.session) return;
+      const elapsedSec = Math.floor((Date.now() - this.startTime) / 1000);
+      const h = String(Math.floor(elapsedSec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((elapsedSec % 3600) / 60)).padStart(2, '0');
+      const s = String(elapsedSec % 60).padStart(2, '0');
+      const rtt = this.lastRttMs !== null ? `${this.lastRttMs} ms` : '-- ms';
+      this.onStatusUpdate({
+        phase: 'metrics',
+        metricsText: `${h}:${m}:${s} · ${rtt}`,
+      });
+    }, 1000);
+
+    this.pingTimer = setInterval(() => {
+      this.sendControl({ t: 'ping', ts: performance.now() });
+    }, 3000);
+
+    window.deskflow.startClipboardSync();
+    if (!this.unsubClipboard) {
+      this.unsubClipboard = window.deskflow.onClipboardChange((text) => {
+        if (this.clipboardEnabled) {
+          this.sendControl({ t: 'clipboard', text });
+        }
+      });
+    }
+  }
+
+  handleIncomingControl(msg) {
+    if (!msg || !msg.t) return;
+    if (msg.t === 'pong' && typeof msg.ts === 'number') {
+      this.lastRttMs = Math.max(1, Math.round(performance.now() - msg.ts));
+    } else if (msg.t === 'clipboard' && this.clipboardEnabled && typeof msg.text === 'string') {
+      window.deskflow.writeClipboard(msg.text);
+    }
+  }
+
+  sendControl(payload) {
+    if (!this.session) return;
+    if (this.relayMode) {
+      this.sendSessionSignal({
+        type: 'relay-control',
+        targetId: this.session.targetSpec.deviceId || 'lan-host',
+        sessionId: this.session.sessionId,
+        payload,
+      });
+      return;
+    }
+    if (this.controlChannel && this.controlChannel.readyState === 'open') {
+      try {
+        this.controlChannel.send(JSON.stringify(payload));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  sendPointerMove(nx, ny) {
+    if (this.viewOnly || !this.session) return;
+    const payload = { t: 'move', nx, ny };
+    if (!this.relayMode && this.pointerChannel && this.pointerChannel.readyState === 'open') {
+      try {
+        this.pointerChannel.send(JSON.stringify(payload));
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    this.sendControl(payload);
+  }
+
+  /**
+   * Computes exact normalized (0..1, 0..1) coordinates inside the rendered remote video,
+   * accounting for object-fit: contain letterboxing/pillarboxing.
+   */
+  getNormalizedCoords(clientX, clientY) {
+    const el = this.relayMode ? this.canvasEl : this.videoEl;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+
+    const intrinsicW = this.relayMode ? el.width : el.videoWidth;
+    const intrinsicH = this.relayMode ? el.height : el.videoHeight;
+    if (!intrinsicW || !intrinsicH) return null;
+
+    const styleFit = getComputedStyle(el).objectFit;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (styleFit === 'contain') {
+      const boxRatio = rect.width / rect.height;
+      const vidRatio = intrinsicW / intrinsicH;
+      if (vidRatio > boxRatio) {
+        drawW = rect.width;
+        drawH = rect.width / vidRatio;
+        offsetY = (rect.height - drawH) / 2;
+      } else {
+        drawH = rect.height;
+        drawW = rect.height * vidRatio;
+        offsetX = (rect.width - drawW) / 2;
+      }
+    }
+
+    const relX = (clientX - rect.left - offsetX) / drawW;
+    const relY = (clientY - rect.top - offsetY) / drawH;
+    return {
+      nx: Math.min(1, Math.max(0, relX)),
+      ny: Math.min(1, Math.max(0, relY)),
+    };
+  }
+
+  bindStageEvents() {
+    const stage = this.stageEl;
+
+    stage.addEventListener('pointermove', (ev) => {
+      if (this.viewOnly || !this.session) return;
+      const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
+      if (!pt) return;
+      this.pendingMove = pt;
+      if (!this.moveRaf) {
+        this.moveRaf = requestAnimationFrame(() => {
+          this.moveRaf = null;
+          if (this.pendingMove) {
+            this.sendPointerMove(this.pendingMove.nx, this.pendingMove.ny);
+            this.pendingMove = null;
+          }
+        });
+      }
+    });
+
+    stage.addEventListener('pointerdown', (ev) => {
+      if (!this.session) return;
+      stage.focus({ preventScroll: true });
+      if (this.viewOnly) return;
+      const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
+      if (!pt) return;
+      this.sendControl({ t: 'down', nx: pt.nx, ny: pt.ny, btn: ev.button });
+    });
+
+    stage.addEventListener('pointerup', (ev) => {
+      if (this.viewOnly || !this.session) return;
+      const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
+      if (!pt) return;
+      this.sendControl({ t: 'up', nx: pt.nx, ny: pt.ny, btn: ev.button });
+    });
+
+    stage.addEventListener('contextmenu', (ev) => {
+      if (this.session) ev.preventDefault();
+    });
+
+    stage.addEventListener(
+      'wheel',
+      (ev) => {
+        if (this.viewOnly || !this.session) return;
+        ev.preventDefault();
+        this.sendControl({
+          t: 'wheel',
+          dx: Math.round(ev.deltaX),
+          dy: Math.round(ev.deltaY),
+        });
+      },
+      { passive: false }
+    );
+
+    const handleKey = (ev, down) => {
+      if (this.viewOnly || !this.session) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA') return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      const cfg = this.getConfig();
+      let code = ev.code;
+
+      // Ergonomic Cmd <-> Ctrl swap between macOS and Windows/Linux when enabled
+      const localIsMac = window.deskflow.platform === 'darwin';
+      const remoteIsMac = this.session.hostPlatform === 'darwin';
+      if (cfg.mapMacCmdToCtrlOnWin && localIsMac !== remoteIsMac) {
+        if (code === 'MetaLeft') code = 'ControlLeft';
+        else if (code === 'MetaRight') code = 'ControlRight';
+        else if (code === 'ControlLeft') code = 'MetaLeft';
+        else if (code === 'ControlRight') code = 'MetaRight';
+      }
+
+      const mods = [];
+      if (ev.shiftKey) mods.push('shift');
+      if (ev.altKey) mods.push('alt');
+      if (localIsMac !== remoteIsMac && cfg.mapMacCmdToCtrlOnWin) {
+        if (ev.metaKey) mods.push('ctrl');
+        if (ev.ctrlKey) mods.push('cmd');
+      } else {
+        if (ev.ctrlKey) mods.push('ctrl');
+        if (ev.metaKey) mods.push('cmd');
+      }
+
+      this.sendControl({
+        t: 'key',
+        code,
+        down,
+        mods,
+        key: ev.key,
+      });
+    };
+
+    stage.addEventListener('keydown', (ev) => handleKey(ev, true));
+    stage.addEventListener('keyup', (ev) => handleKey(ev, false));
+
+    window.addEventListener('blur', () => {
+      if (this.session) this.sendControl({ t: 'release_all' });
+    });
+  }
+
+  switchDisplay(displayId) {
+    this.sendControl({ t: 'switch-display', displayId });
+  }
+
+  setQuality(quality) {
+    this.sendControl({ t: 'set-quality', quality });
+  }
+
+  setViewOnly(enabled) {
+    this.viewOnly = Boolean(enabled);
+    if (this.viewOnly) this.sendControl({ t: 'release_all' });
+  }
+
+  setClipboardEnabled(enabled) {
+    this.clipboardEnabled = Boolean(enabled);
+  }
+
+  releaseKeys() {
+    this.sendControl({ t: 'release_all' });
+  }
+
+  handleConnectionLost(reason) {
+    if (!this.session || this.session.userCancelled) return;
+
+    this.cleanupConnection(false);
+    this.session.reconnectAttempts += 1;
+    const delayMs = Math.min(10000, 1500 * Math.pow(1.4, Math.min(5, this.session.reconnectAttempts)));
+
+    this.onStatusUpdate({
+      phase: 'reconnecting',
+      title: 'Reconnecting...',
+      subtitle: `${reason} (Attempt ${this.session.reconnectAttempts})`,
+    });
+
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      if (!this.session || this.session.userCancelled) return;
+      this.startSession({
+        targetSpec: this.session.targetSpec,
+        authMode: this.session.authMode,
+        explicitPassword: this.session.password,
+      });
+    }, delayMs);
+  }
+
+  cleanupConnection(clearSession = true) {
+    clearInterval(this.uptimeTimer);
+    clearInterval(this.pingTimer);
+    clearTimeout(this.iceRestartTimer);
+    clearTimeout(this.reconnectTimer);
+    if (this.moveRaf) cancelAnimationFrame(this.moveRaf);
+
+    if (this.unsubClipboard) {
+      this.unsubClipboard();
+      this.unsubClipboard = null;
+    }
+    window.deskflow.stopClipboardSync();
+
+    if (this.pc) {
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pc = null;
+    }
+    this.controlChannel = null;
+    this.pointerChannel = null;
+    this.videoEl.srcObject = null;
+    this.lastRttMs = null;
+
+    if (clearSession && this.session) {
+      if (this.session.lanWs) {
+        try {
+          this.session.lanWs.close();
+        } catch {
+          // ignore
+        }
+      }
+      this.session = null;
+    }
+  }
+
+  disconnect(notifyPeer = true, reason = '') {
+    if (this.session) {
+      this.session.userCancelled = true;
+      if (notifyPeer) {
+        this.sendSessionSignal({
+          type: 'session-end',
+          targetId: this.session.targetSpec.deviceId || 'lan-host',
+          sessionId: this.session.sessionId,
+        });
+      }
+    }
+    this.cleanupConnection(true);
+    this.onSessionEnded(reason);
+  }
+}
+
+window.DeskFlowViewer = DeskFlowViewer;

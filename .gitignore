@@ -1,0 +1,6 @@
+node_modules/
+desktop/dist/
+desktop/native/bin/
+desktop/assets/pwa/
+.DS_Store
+*.log

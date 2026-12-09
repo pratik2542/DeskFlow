@@ -1,0 +1,12 @@
+{
+  "name": "deskflow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DeskFlow — Unlimited, zero-timeout personal remote desktop (AnyDesk alternative)",
+  "scripts": {
+    "start:server": "node server/index.js",
+    "start:app": "npm --prefix desktop start",
+    "build:native": "npm --prefix desktop run build:native",
+    "test": "node --test server/test/*.test.js desktop/test/*.test.js"
+  }
+}
