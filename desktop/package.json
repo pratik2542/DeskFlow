@@ -1,6 +1,6 @@
 {
   "name": "deskflow-desktop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": {
     "name": "pratik2542",
     "email": "pratikmak2542@gmail.com"
@@ -73,6 +73,9 @@
         "nsis",
         "portable"
       ]
+    },
+    "nsis": {
+      "include": "build/installer.nsh"
     },
     "linux": {
       "icon": "assets/icon.png",

@@ -314,13 +314,6 @@ class DeskFlowHost {
       const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
       session.pc = pc;
 
-      const track = session.stream.getVideoTracks()[0];
-      if (track) {
-        track.contentHint = 'detail';
-        session.videoSender = pc.addTrack(track, session.stream);
-        this.applyBitrate(session, session.quality);
-      }
-
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
           this.sendSignal({
@@ -328,7 +321,11 @@ class DeskFlowHost {
             targetId: session.fromId,
             sessionId: session.sessionId,
             _lanClientId: session.lanClientId,
-            candidate: ev.candidate,
+            candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : {
+              candidate: ev.candidate.candidate,
+              sdpMid: ev.candidate.sdpMid,
+              sdpMLineIndex: ev.candidate.sdpMLineIndex,
+            },
           });
         }
       };
@@ -357,6 +354,26 @@ class DeskFlowHost {
     }
 
     await session.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+
+    // Attach video track AFTER setRemoteDescription so Unified Plan binds it to the offer's m=video transceiver
+    if (!session.videoSender) {
+      const track = session.stream.getVideoTracks()[0];
+      if (track) {
+        track.contentHint = 'detail';
+        const videoTransceiver = session.pc
+          .getTransceivers()
+          .find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video');
+        if (videoTransceiver) {
+          videoTransceiver.direction = 'sendonly';
+          await videoTransceiver.sender.replaceTrack(track);
+          session.videoSender = videoTransceiver.sender;
+        } else {
+          session.videoSender = session.pc.addTrack(track, session.stream);
+        }
+        this.applyBitrate(session, session.quality);
+      }
+    }
+
     while (session.pendingIceCandidates.length > 0) {
       const cand = session.pendingIceCandidates.shift();
       try {
@@ -373,7 +390,10 @@ class DeskFlowHost {
       targetId: session.fromId,
       sessionId: session.sessionId,
       _lanClientId: session.lanClientId,
-      sdp: session.pc.localDescription,
+      sdp: {
+        type: session.pc.localDescription.type,
+        sdp: session.pc.localDescription.sdp,
+      },
     });
   }
 
@@ -507,6 +527,8 @@ class DeskFlowHost {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
+    video.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;';
+    document.body.appendChild(video);
     video.srcObject = session.stream;
     video.play().catch(() => {});
 
@@ -544,6 +566,7 @@ class DeskFlowHost {
     }
     if (session.relayVideoEl) {
       session.relayVideoEl.srcObject = null;
+      session.relayVideoEl.remove();
       session.relayVideoEl = null;
     }
     session.relayCanvas = null;

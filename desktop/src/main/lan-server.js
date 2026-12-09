@@ -45,6 +45,31 @@ function getLocalIPv4Addresses() {
   return ips;
 }
 
+function ipv4ToInt(ip) {
+  return ip.split('.').reduce((acc, oct) => ((acc << 8) | (Number(oct) & 255)) >>> 0, 0);
+}
+
+function intToIpv4(num) {
+  return [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255].join('.');
+}
+
+function getBroadcastAddresses() {
+  const targets = new Set(['255.255.255.255']);
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const addr of list) {
+      if (addr.family === 'IPv4' && !addr.internal && addr.netmask) {
+        const ipInt = ipv4ToInt(addr.address);
+        const maskInt = ipv4ToInt(addr.netmask);
+        const bcast = (ipInt | (~maskInt >>> 0)) >>> 0;
+        targets.add(intToIpv4(bcast));
+      }
+    }
+  }
+  return Array.from(targets);
+}
+
 /**
  * Provides zero-config LAN direct WebSocket signaling + UDP LAN auto-discovery.
  * When both PCs are on the same home Wi-Fi/LAN, they find each other automatically
@@ -244,10 +269,12 @@ class LanBridge {
         port: this.port,
       })
     );
-    try {
-      this.udp.send(payload, 0, payload.length, LAN_DISCOVERY_PORT, '255.255.255.255');
-    } catch {
-      // ignore
+    for (const target of getBroadcastAddresses()) {
+      try {
+        this.udp.send(payload, 0, payload.length, LAN_DISCOVERY_PORT, target);
+      } catch {
+        // ignore unreachable interface broadcast
+      }
     }
   }
 

@@ -371,7 +371,11 @@ class DeskFlowViewer {
           type: 'webrtc-ice',
           targetId: this.session.targetSpec.deviceId || 'lan-host',
           sessionId: this.session.sessionId,
-          candidate: ev.candidate,
+          candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : {
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid,
+            sdpMLineIndex: ev.candidate.sdpMLineIndex,
+          },
         });
       }
     };
@@ -406,7 +410,10 @@ class DeskFlowViewer {
       type: 'webrtc-offer',
       targetId: this.session.targetSpec.deviceId || 'lan-host',
       sessionId: this.session.sessionId,
-      sdp: pc.localDescription,
+      sdp: {
+        type: pc.localDescription.type,
+        sdp: pc.localDescription.sdp,
+      },
     });
   }
 
@@ -419,7 +426,10 @@ class DeskFlowViewer {
         type: 'webrtc-offer',
         targetId: this.session.targetSpec.deviceId || 'lan-host',
         sessionId: this.session.sessionId,
-        sdp: this.pc.localDescription,
+        sdp: {
+          type: this.pc.localDescription.type,
+          sdp: this.pc.localDescription.sdp,
+        },
       });
     } catch {
       this.activateRelayFallback();

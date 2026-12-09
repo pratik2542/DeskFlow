@@ -40,8 +40,9 @@ contextBridge.exposeInMainWorld('deskflow', {
     return () => ipcRenderer.removeListener('clipboard:changed', handler);
   },
 
-  // LAN direct signaling bridge
-  sendLanReply: (clientId, payload) => ipcRenderer.send('lan:reply', { clientId, payload }),
+  // LAN direct signaling bridge (ensure plain JSON objects so Electron IPC structured clone never fails on RTCSessionDescription/RTCIceCandidate)
+  sendLanReply: (clientId, payload) =>
+    ipcRenderer.send('lan:reply', { clientId, payload: JSON.parse(JSON.stringify(payload)) }),
   onLanMessage: (cb) => {
     const handler = (_ev, msg) => cb(msg);
     ipcRenderer.on('lan:message', handler);
