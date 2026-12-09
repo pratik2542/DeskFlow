@@ -27,6 +27,7 @@ class DeskFlowViewer {
     this.controlChannel = null;
     this.pointerChannel = null;
     this.viewOnly = false;
+    this.cursorMode = 'instant';
     this.clipboardEnabled = true;
     this.relayMode = false;
 
@@ -338,10 +339,26 @@ class DeskFlowViewer {
       try {
         const caps = RTCRtpReceiver.getCapabilities('video');
         if (caps && Array.isArray(caps.codecs)) {
-          const preferred = caps.codecs.filter((c) => /VP9|H264|AV1/i.test(c.mimeType));
-          const rest = caps.codecs.filter((c) => !/VP9|H264|AV1/i.test(c.mimeType));
-          if (preferred.length > 0) {
-            videoTransceiver.setCodecPreferences([...preferred, ...rest]);
+          const scoreCodec = (c) => {
+            const m = (c.mimeType || '').toLowerCase();
+            const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+            if (m === 'video/vp9') {
+              if (fmtp.includes('profile-id=2')) return 100;
+              if (fmtp.includes('profile-id=0')) return 95;
+              return 90;
+            }
+            if (m === 'video/av1') return 85;
+            if (m === 'video/h264') {
+              if (fmtp.includes('profile-level-id=64')) return 80;
+              if (fmtp.includes('profile-level-id=42e0')) return 75;
+              return 70;
+            }
+            if (m === 'video/vp8') return 40;
+            return 10;
+          };
+          const sorted = [...caps.codecs].sort((a, b) => scoreCodec(b) - scoreCodec(a));
+          if (sorted.length > 0) {
+            videoTransceiver.setCodecPreferences(sorted);
           }
         }
       } catch {
@@ -367,12 +384,21 @@ class DeskFlowViewer {
 
     pc.ontrack = (ev) => {
       clearTimeout(this.iceFallbackTimer);
+      if (ev.receiver) {
+        try {
+          if ('playoutDelayHint' in ev.receiver) ev.receiver.playoutDelayHint = 0;
+          if ('jitterBufferTarget' in ev.receiver) ev.receiver.jitterBufferTarget = 0;
+        } catch {
+          // ignore
+        }
+      }
       const stream = (ev.streams && ev.streams[0]) || (ev.track ? new MediaStream([ev.track]) : null);
       if (stream) {
+        this.videoEl.disablePictureInPicture = true;
         this.videoEl.srcObject = stream;
         this.videoEl.play().catch(() => {});
       }
-      this.stageEl.classList.toggle('remote-cursor-active', !this.viewOnly);
+      this.stageEl.classList.toggle('remote-cursor-active', this.cursorMode === 'remote' && !this.viewOnly);
       this.onStatusUpdate({
         phase: 'connected',
         transportLabel: this.session.targetSpec.mode === 'lan' ? 'LAN P2P' : 'P2P WebRTC',
@@ -769,8 +795,19 @@ class DeskFlowViewer {
 
   setViewOnly(enabled) {
     this.viewOnly = Boolean(enabled);
-    this.stageEl.classList.toggle('remote-cursor-active', !this.viewOnly && Boolean(this.session));
+    this.stageEl.classList.toggle(
+      'remote-cursor-active',
+      this.cursorMode === 'remote' && !this.viewOnly && Boolean(this.session)
+    );
     if (this.viewOnly) this.sendControl({ t: 'release_all' });
+  }
+
+  setCursorMode(mode) {
+    this.cursorMode = mode === 'remote' ? 'remote' : 'instant';
+    this.stageEl.classList.toggle(
+      'remote-cursor-active',
+      this.cursorMode === 'remote' && !this.viewOnly && Boolean(this.session)
+    );
   }
 
   minimizeHost() {

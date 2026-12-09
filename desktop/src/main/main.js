@@ -14,6 +14,7 @@ const {
   powerSaveBlocker,
   nativeImage,
   clipboard,
+  session,
 } = require('electron');
 
 const { ConfigStore } = require('./config');
@@ -41,6 +42,7 @@ let isQuitting = false;
 // Cache display bounds by displayId so fast mouse moves never hit IPC display lookup overhead
 let cachedDisplays = [];
 let activeDisplayBounds = null;
+let pendingCaptureSourceId = null;
 
 function refreshDisplaysCache() {
   const displays = screen.getAllDisplays();
@@ -161,7 +163,15 @@ function createTray() {
 }
 
 function registerIpc() {
-  ipcMain.handle('config:get', () => configStore.getPublicConfig());
+  ipcMain.handle('config:get', () => ({
+    ...configStore.getPublicConfig(),
+    appVersion: app.getVersion(),
+  }));
+
+  ipcMain.handle('system:prepare-capture', (_ev, sourceId) => {
+    pendingCaptureSourceId = sourceId || null;
+    return true;
+  });
 
   ipcMain.handle('config:update', (_ev, patch) => {
     const updated = configStore.update(patch);
@@ -253,6 +263,10 @@ function registerIpc() {
         sources[0];
       return {
         ...d,
+        physicalSize: {
+          width: Math.round(d.size.width * (d.scaleFactor || 1)),
+          height: Math.round(d.size.height * (d.scaleFactor || 1)),
+        },
         sourceId: match ? match.id : null,
         sourceName: match ? match.name : d.label,
         thumbnailDataUrl: match && match.thumbnail ? match.thumbnail.toDataURL() : '',
@@ -433,6 +447,21 @@ if (!gotLock) {
     lanBridge.start();
 
     registerIpc();
+
+    if (session && session.defaultSession && typeof session.defaultSession.setDisplayMediaRequestHandler === 'function') {
+      session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+        try {
+          const sources = await desktopCapturer.getSources({ types: ['screen'] });
+          const match =
+            (pendingCaptureSourceId && sources.find((s) => s.id === pendingCaptureSourceId)) ||
+            sources[0];
+          callback(match ? { video: match } : {});
+        } catch {
+          callback({});
+        }
+      });
+    }
+
     createWindow();
     createTray();
 

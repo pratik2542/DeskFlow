@@ -1,6 +1,6 @@
 {
   "name": "deskflow-desktop",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "author": {
     "name": "pratik2542",
     "email": "pratikmak2542@gmail.com"
@@ -15,7 +15,7 @@
     "sync:pwa": "node scripts/sync-pwa.js",
     "prepack": "npm run build:native && npm run sync:pwa",
     "dist:mac": "npm run prepack && electron-builder --mac --publish never",
-    "dist:win": "npm run sync:pwa && electron-builder --win --publish never",
+    "dist:win": "npm run prepack && electron-builder --win --publish never",
     "dist:linux": "npm run sync:pwa && electron-builder --linux --publish never",
     "test": "node --test test/*.test.js"
   },

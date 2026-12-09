@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('deskflow', {
   getPermissions: () => ipcRenderer.invoke('system:get-permissions'),
   requestPermissions: (kind) => ipcRenderer.invoke('system:request-permissions', kind),
   getDisplays: () => ipcRenderer.invoke('system:get-displays'),
+  prepareCapture: (sourceId) => ipcRenderer.invoke('system:prepare-capture', sourceId),
   getLanState: () => ipcRenderer.invoke('system:get-lan-state'),
   setSessionPowerLock: (active) => ipcRenderer.invoke('power:set-active-session', active),
 

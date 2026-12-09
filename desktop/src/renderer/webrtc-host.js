@@ -273,21 +273,37 @@ class DeskFlowHost {
   getQualityConstraints(quality) {
     switch (quality) {
       case 'max120':
-        return { maxFrameRate: 120, maxWidth: 4096, maxHeight: 4096, maxBitrate: 45_000_000 };
+        return { maxFrameRate: 120, maxWidth: 4096, maxHeight: 4096, maxBitrate: 50_000_000 };
       case 'ultra':
-        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 30_000_000 };
+        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 35_000_000 };
       case 'balanced':
-        return { maxFrameRate: 30, maxWidth: 2560, maxHeight: 2560, maxBitrate: 10_000_000 };
+        return { maxFrameRate: 30, maxWidth: 2560, maxHeight: 2560, maxBitrate: 12_000_000 };
       case 'low':
         return { maxFrameRate: 15, maxWidth: 1280, maxHeight: 1280, maxBitrate: 2_500_000 };
       case 'auto':
       default:
-        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 22_000_000 };
+        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 25_000_000 };
     }
   }
 
   async captureDisplayStream(sourceId, quality) {
     const q = this.getQualityConstraints(quality);
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+      try {
+        await window.deskflow.prepareCapture(sourceId);
+        return await navigator.mediaDevices.getDisplayMedia({
+          audio: false,
+          video: {
+            cursor: 'never',
+            width: { max: q.maxWidth },
+            height: { max: q.maxHeight },
+            frameRate: { ideal: q.maxFrameRate, max: q.maxFrameRate },
+          },
+        });
+      } catch {
+        // Fallback to chromeMediaSource desktop capture below
+      }
+    }
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -355,6 +371,9 @@ class DeskFlowHost {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
           this.applyBitrate(session, session.quality);
+          if (this.getConfig().autoMinimizeHost) {
+            window.deskflow.minimizeWindow();
+          }
         } else if (pc.connectionState === 'closed') {
           this.closeSession(session.sessionId);
         }

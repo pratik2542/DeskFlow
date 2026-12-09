@@ -21,11 +21,11 @@ class InputDriver {
     this.pendingPermResolvers = [];
   }
 
-  getMacBinaryPath() {
-    const devPath = path.resolve(__dirname, '..', '..', 'native', 'bin', 'mac-input');
+  getNativeBinaryPath(name) {
+    const devPath = path.resolve(__dirname, '..', '..', 'native', 'bin', name);
     if (fs.existsSync(devPath)) return devPath;
     if (process.resourcesPath) {
-      const prodPath = path.join(process.resourcesPath, 'native', 'bin', 'mac-input');
+      const prodPath = path.join(process.resourcesPath, 'native', 'bin', name);
       if (fs.existsSync(prodPath)) return prodPath;
     }
     return devPath;
@@ -35,7 +35,7 @@ class InputDriver {
     if (this.proc) return;
 
     if (this.platform === 'darwin') {
-      const bin = this.getMacBinaryPath();
+      const bin = this.getNativeBinaryPath('mac-input');
       if (!fs.existsSync(bin)) {
         console.warn('[InputDriver] mac-input binary missing. Run npm run build:native');
         return;
@@ -60,7 +60,20 @@ class InputDriver {
         }
       });
     } else if (this.platform === 'win32') {
-      const psScript = `
+      const winBin = this.getNativeBinaryPath('win-input.exe');
+      if (fs.existsSync(winBin)) {
+        this.proc = spawn(winBin, [], {
+          stdio: ['pipe', 'ignore', 'pipe'],
+          windowsHide: true,
+        });
+        if (this.proc.stderr) {
+          this.proc.stderr.on('data', (d) => {
+            const text = d.toString('utf8').trim();
+            if (text) console.warn('[InputDriver/win-input]', text);
+          });
+        }
+      } else {
+        const psScript = `
 $ErrorActionPreference = 'Continue'
 Add-Type -TypeDefinition @"
 using System;
@@ -201,11 +214,12 @@ public static class DeskFlowWinInput {
           windowsHide: true,
         }
       );
-      if (this.proc.stderr) {
-        this.proc.stderr.on('data', (d) => {
-          const text = d.toString('utf8').trim();
-          if (text) console.warn('[InputDriver/win32]', text);
-        });
+        if (this.proc.stderr) {
+          this.proc.stderr.on('data', (d) => {
+            const text = d.toString('utf8').trim();
+            if (text) console.warn('[InputDriver/win32]', text);
+          });
+        }
       }
     } else {
       // Linux: persistent xdotool stdin loop

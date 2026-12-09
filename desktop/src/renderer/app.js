@@ -50,7 +50,9 @@
   const selectQuality = document.getElementById('select-quality');
   const selectScale = document.getElementById('select-scale');
   const btnViewOnly = document.getElementById('btn-view-only');
+  const btnCursorMode = document.getElementById('btn-cursor-mode');
   const btnClipboardToggle = document.getElementById('btn-clipboard-toggle');
+  const appVersionBadge = document.getElementById('app-version-badge');
   const btnMinimizeHost = document.getElementById('btn-minimize-host');
   const winAdminBox = document.getElementById('win-admin-box');
   const btnRelaunchAdmin = document.getElementById('btn-relaunch-admin');
@@ -347,6 +349,9 @@
   });
 
   function renderConfigUI() {
+    if (config.appVersion && appVersionBadge) {
+      appVersionBadge.textContent = `v${config.appVersion}`;
+    }
     myDeviceIdEl.textContent = formatId(config.deviceId);
     myDeviceNameEl.textContent = config.deviceName;
     toggleUnattended.checked = Boolean(config.unattendedEnabled);
@@ -634,6 +639,14 @@
     btnViewOnly.setAttribute('aria-pressed', String(next));
     btnViewOnly.textContent = next ? 'View Only' : 'Control On';
     viewer.setViewOnly(next);
+    videoStage.focus({ preventScroll: true });
+  });
+
+  let currentCursorMode = 'instant';
+  btnCursorMode.addEventListener('click', () => {
+    currentCursorMode = currentCursorMode === 'instant' ? 'remote' : 'instant';
+    btnCursorMode.textContent = currentCursorMode === 'instant' ? 'Cursor: Instant' : 'Cursor: Remote';
+    viewer.setCursorMode(currentCursorMode);
     videoStage.focus({ preventScroll: true });
   });
 
