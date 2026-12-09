@@ -40,7 +40,7 @@ class ConfigStore {
       passwordSalt: '',
       passwordHash: '',
       passwordAlg: 'pbkdf2',
-      signalingUrl: 'ws://localhost:8787',
+      signalingUrl: '',
       serverSecret: '',
       turnUrl: '',
       turnUsername: '',

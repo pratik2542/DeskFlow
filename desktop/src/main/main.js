@@ -297,15 +297,23 @@ function registerIpc() {
       height: 1080,
     };
 
+    const toHostPoint = (nx, ny) => {
+      const dipPt = mapNormalizedPointToDisplay(nx, ny, bounds);
+      if (process.platform === 'win32' && typeof screen.dipToScreenPoint === 'function') {
+        return screen.dipToScreenPoint(dipPt);
+      }
+      return dipPt;
+    };
+
     switch (cmd.t) {
       case 'move': {
-        const pt = mapNormalizedPointToDisplay(cmd.nx, cmd.ny, bounds);
+        const pt = toHostPoint(cmd.nx, cmd.ny);
         inputDriver.moveMouse(pt.x, pt.y);
         break;
       }
       case 'down':
       case 'up': {
-        const pt = mapNormalizedPointToDisplay(cmd.nx, cmd.ny, bounds);
+        const pt = toHostPoint(cmd.nx, cmd.ny);
         inputDriver.mouseButton(pt.x, pt.y, cmd.btn ?? 0, cmd.t === 'down');
         break;
       }

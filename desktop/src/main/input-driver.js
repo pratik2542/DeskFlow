@@ -61,15 +61,20 @@ class InputDriver {
       });
     } else if (this.platform === 'win32') {
       const psScript = `
+$ErrorActionPreference = 'Continue'
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class DeskFlowWinInput {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-  public static void Init() { SetProcessDPIAware(); }
+  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+  public static void Init() {
+    try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { SetProcessDPIAware(); }
+  }
   public static void Move(int x, int y) { SetCursorPos(x, y); }
   public static void MouseBtn(int x, int y, int btn, bool down) {
     SetCursorPos(x, y);
@@ -81,28 +86,49 @@ public static class DeskFlowWinInput {
   }
   public static void Wheel(int dx, int dy) {
     if (dy != 0) mouse_event(0x0800u, 0, 0, dy, UIntPtr.Zero);
-    if (dx != 0) mouse_event(0x01000u, 0, 0, dx, UIntPtr.Zero);
+    if (dx != 0) mouse_event(0x1000u, 0, 0, dx, UIntPtr.Zero);
+  }
+  private static bool IsExtended(byte vk) {
+    return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C || vk == 0xA3 || vk == 0xA5;
   }
   public static void Key(byte vk, bool down) {
+    byte scan = (byte)MapVirtualKey(vk, 0);
     uint flags = down ? 0u : 0x0002u;
-    keybd_event(vk, 0, flags, UIntPtr.Zero);
+    if (IsExtended(vk)) flags |= 0x0001u;
+    keybd_event(vk, scan, flags, UIntPtr.Zero);
   }
 }
 "@
 [DeskFlowWinInput]::Init()
-while ($line = [Console]::In.ReadLine()) {
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if ($line.Length -eq 0) { continue }
   $p = $line.Split(' ')
   switch ($p[0]) {
-    'M' { [DeskFlowWinInput]::Move([int]$p[1], [int]$p[2]) }
-    'B' { [DeskFlowWinInput]::MouseBtn([int]$p[1], [int]$p[2], [int]$p[3], $p[4] -eq '1') }
-    'W' { [DeskFlowWinInput]::Wheel([int]$p[1], [int]$p[2]) }
-    'K' { [DeskFlowWinInput]::Key([byte][int]$p[1], $p[2] -eq '1') }
+    'M' { if ($p.Length -ge 3) { [DeskFlowWinInput]::Move([int]$p[1], [int]$p[2]) } }
+    'B' { if ($p.Length -ge 5) { [DeskFlowWinInput]::MouseBtn([int]$p[1], [int]$p[2], [int]$p[3], $p[4] -eq '1') } }
+    'W' { if ($p.Length -ge 3) { [DeskFlowWinInput]::Wheel([int]$p[1], [int]$p[2]) } }
+    'K' { if ($p.Length -ge 3) { [DeskFlowWinInput]::Key([byte][int]$p[1], $p[2] -eq '1') } }
   }
 }
 `;
-      this.proc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], {
-        stdio: ['pipe', 'ignore', 'pipe'],
-      });
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      const psExe = process.env.SystemRoot
+        ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        : 'powershell.exe';
+      this.proc = spawn(
+        psExe,
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+        {
+          stdio: ['pipe', 'ignore', 'pipe'],
+          windowsHide: true,
+        }
+      );
+      if (this.proc.stderr) {
+        this.proc.stderr.on('data', (d) => {
+          const text = d.toString('utf8').trim();
+          if (text) console.warn('[InputDriver/win32]', text);
+        });
+      }
     } else {
       // Linux: persistent xdotool stdin loop
       this.proc = spawn('xdotool', ['-'], { stdio: ['pipe', 'ignore', 'pipe'] });

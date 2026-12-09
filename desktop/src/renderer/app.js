@@ -136,11 +136,11 @@
 
     const url = ((config && config.signalingUrl) || '').trim();
     if (!url) {
-      setSignalingPill('offline', 'LAN Only Mode');
+      setSignalingPill('online', 'LAN Ready');
       return;
     }
 
-    setSignalingPill('connecting', 'Connecting...');
+    setSignalingPill('connecting', 'Connecting Cloud...');
     let ws;
     try {
       ws = new WebSocket(url);
@@ -181,7 +181,7 @@
       if (!msg || !msg.type) return;
 
       if (msg.type === 'registered') {
-        setSignalingPill('online', 'Ready · Unlimited');
+        setSignalingPill('online', 'Cloud + LAN Ready');
         return;
       }
       if (msg.type === 'register-error') {
@@ -216,7 +216,12 @@
     ws.onclose = () => {
       clearInterval(heartbeatTimer);
       if (signalingWs === ws) {
-        setSignalingPill('offline', 'Reconnecting...');
+        // Don't nag with "Reconnecting..." if user never configured a remote server
+        if (url === 'ws://localhost:8787') {
+          setSignalingPill('online', 'LAN Ready');
+          return;
+        }
+        setSignalingPill('offline', 'LAN Ready · Cloud Offline');
         reconnectTimer = setTimeout(connectSignaling, backoffMs);
         backoffMs = Math.min(15000, Math.round(backoffMs * 1.6));
       }
@@ -612,6 +617,8 @@
 
   selectScale.addEventListener('change', () => {
     videoStage.classList.toggle('scale-fit', selectScale.value === 'fit');
+    videoStage.classList.toggle('scale-width', selectScale.value === 'width');
+    videoStage.classList.toggle('scale-fill', selectScale.value === 'fill');
     videoStage.classList.toggle('scale-actual', selectScale.value === 'actual');
     videoStage.focus({ preventScroll: true });
   });
