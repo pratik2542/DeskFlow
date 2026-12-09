@@ -97,7 +97,11 @@ class DeskFlowHost {
 
       case 'webrtc-ice': {
         const session = this.sessions.get(msg.sessionId);
-        if (!session || !session.pc || !msg.candidate) return;
+        if (!session || !msg.candidate) return;
+        if (!session.pc || !session.pc.remoteDescription) {
+          session.pendingIceCandidates.push(msg.candidate);
+          return;
+        }
         try {
           await session.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         } catch {
@@ -206,6 +210,7 @@ class DeskFlowHost {
       pc: null,
       videoSender: null,
       controlChannel: null,
+      pendingIceCandidates: [],
       relayTimer: null,
       relayVideoEl: null,
       relayCanvas: null,
@@ -277,18 +282,30 @@ class DeskFlowHost {
 
   async captureDisplayStream(sourceId, quality) {
     const q = this.getQualityConstraints(quality);
-    return navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        mandatory: {
-          chromeMediaSource: 'desktop',
-          chromeMediaSourceId: sourceId,
-          maxWidth: q.maxWidth,
-          maxHeight: q.maxHeight,
-          maxFrameRate: q.maxFrameRate,
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: sourceId,
+            maxWidth: q.maxWidth,
+            maxHeight: q.maxHeight,
+            maxFrameRate: q.maxFrameRate,
+          },
         },
-      },
-    });
+      });
+    } catch {
+      return navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: sourceId,
+          },
+        },
+      });
+    }
   }
 
   async handleOffer(session, sdp) {
@@ -340,6 +357,14 @@ class DeskFlowHost {
     }
 
     await session.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    while (session.pendingIceCandidates.length > 0) {
+      const cand = session.pendingIceCandidates.shift();
+      try {
+        await session.pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // ignore
+      }
+    }
     const answer = await session.pc.createAnswer();
     await session.pc.setLocalDescription(answer);
 

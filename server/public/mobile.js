@@ -55,7 +55,9 @@
   let lastRttMs = null;
   let uptimeTimer = null;
   let pingTimer = null;
+  let iceFallbackTimer = null;
   let reconnectTimer = null;
+  let pendingIceCandidates = [];
   let deferredInstallPrompt = null;
   const stickyMods = new Set();
 
@@ -264,10 +266,22 @@
 
       if (msg.type === 'webrtc-answer' && pc && msg.sdp) {
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        while (pendingIceCandidates.length > 0) {
+          const cand = pendingIceCandidates.shift();
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            // ignore
+          }
+        }
         return;
       }
 
-      if (msg.type === 'webrtc-ice' && pc && msg.candidate) {
+      if (msg.type === 'webrtc-ice' && msg.candidate) {
+        if (!pc || !pc.remoteDescription) {
+          pendingIceCandidates.push(msg.candidate);
+          return;
+        }
         try {
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         } catch {
@@ -305,8 +319,29 @@
 
   async function startWebRTC() {
     relayMode = false;
+    pendingIceCandidates = [];
     viewerVideo.hidden = false;
     viewerCanvas.hidden = true;
+
+    const activateRelay = () => {
+      if (relayMode || userCancelled) return;
+      relayMode = true;
+      viewerVideo.hidden = true;
+      viewerCanvas.hidden = false;
+      viewerOverlay.hidden = true;
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'relay-mode', targetId, sessionId, enabled: true }));
+      }
+      startTimers();
+    };
+
+    clearTimeout(iceFallbackTimer);
+    iceFallbackTimer = setTimeout(() => {
+      if (!relayMode && !userCancelled) {
+        const st = pc ? pc.iceConnectionState : '';
+        if (st !== 'connected' && st !== 'completed') activateRelay();
+      }
+    }, 6000);
 
     pc = new RTCPeerConnection({
       iceServers: [
@@ -331,6 +366,7 @@
     };
 
     pc.ontrack = (ev) => {
+      clearTimeout(iceFallbackTimer);
       if (ev.streams[0]) {
         viewerVideo.srcObject = ev.streams[0];
         viewerVideo.play().catch(() => {});
@@ -346,13 +382,10 @@
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed') {
-        relayMode = true;
-        viewerVideo.hidden = true;
-        viewerCanvas.hidden = false;
-        viewerOverlay.hidden = true;
-        ws.send(JSON.stringify({ type: 'relay-mode', targetId, sessionId, enabled: true }));
-        startTimers();
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        clearTimeout(iceFallbackTimer);
+      } else if (pc.iceConnectionState === 'failed') {
+        activateRelay();
       }
     };
 
@@ -597,7 +630,9 @@
   function cleanupSession(closeWs = true) {
     clearInterval(uptimeTimer);
     clearInterval(pingTimer);
+    clearTimeout(iceFallbackTimer);
     clearTimeout(reconnectTimer);
+    pendingIceCandidates = [];
     if (pc) {
       try { pc.close(); } catch {}
       pc = null;

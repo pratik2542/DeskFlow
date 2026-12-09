@@ -110,6 +110,9 @@ class LanBridge {
     });
 
     try {
+      this.httpServer.on('error', (err) => {
+        console.warn('[LanBridge] HTTP/WS listen error on port', this.port, err.message);
+      });
       this.wss = new WebSocketServer({ server: this.httpServer, maxPayload: 8 * 1024 * 1024 });
       this.httpServer.listen(this.port, '0.0.0.0');
     } catch (err) {

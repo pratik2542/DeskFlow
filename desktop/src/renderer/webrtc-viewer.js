@@ -33,7 +33,9 @@ class DeskFlowViewer {
     this.uptimeTimer = null;
     this.pingTimer = null;
     this.iceRestartTimer = null;
+    this.iceFallbackTimer = null;
     this.reconnectTimer = null;
+    this.pendingIceCandidates = [];
     this.unsubClipboard = null;
     this.startTime = 0;
     this.lastRttMs = null;
@@ -44,7 +46,7 @@ class DeskFlowViewer {
     this.bindStageEvents();
   }
 
-  async startSession({ targetSpec, authMode = 'unattended', explicitPassword = '' }) {
+  async startSession({ targetSpec, authMode = 'unattended', explicitPassword = '', _reconnectState = null }) {
     this.cleanupConnection(false);
 
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -59,11 +61,11 @@ class DeskFlowViewer {
       hostPlatform: 'unknown',
       lanWs: null,
       userCancelled: false,
-      connectedOnce: false,
-      reconnectAttempts: 0,
+      connectedOnce: _reconnectState ? _reconnectState.connectedOnce : false,
+      reconnectAttempts: _reconnectState ? _reconnectState.reconnectAttempts : 0,
     };
 
-    this.startTime = Date.now();
+    this.startTime = _reconnectState ? _reconnectState.startTime : Date.now();
     this.onStatusUpdate({
       phase: 'connecting',
       title: 'Connecting...',
@@ -79,10 +81,25 @@ class DeskFlowViewer {
         lanWs = await this.openLanWebSocket(targetSpec.wsUrl);
         this.session.lanWs = lanWs;
       } catch (err) {
+        if (!this.session.connectedOnce) {
+          this.disconnect(
+            false,
+            `Could not reach ${targetSpec.label} (${err.message}). Make sure DeskFlow is running on that computer and Windows Firewall / macOS Firewall allows DeskFlow on port 47770.`
+          );
+          return;
+        }
         this.handleConnectionLost(`Could not reach ${targetSpec.label}: ${err.message}`);
         return;
       }
     }
+
+    this.onStatusUpdate({
+      phase: 'connecting',
+      title: 'Authenticating...',
+      subtitle: `Waiting for ${this.session.hostName} to verify session`,
+      transportLabel: targetSpec.mode === 'lan' ? 'LAN Direct' : 'P2P WebRTC',
+      peerLabel: this.session.hostName,
+    });
 
     this.sendSessionSignal({
       type: 'connect-request',
@@ -234,11 +251,23 @@ class DeskFlowViewer {
       case 'webrtc-answer': {
         if (!this.pc || !msg.sdp) return;
         await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        while (this.pendingIceCandidates.length > 0) {
+          const cand = this.pendingIceCandidates.shift();
+          try {
+            await this.pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            // ignore
+          }
+        }
         break;
       }
 
       case 'webrtc-ice': {
-        if (!this.pc || !msg.candidate) return;
+        if (!msg.candidate) return;
+        if (!this.pc || !this.pc.remoteDescription) {
+          this.pendingIceCandidates.push(msg.candidate);
+          return;
+        }
         try {
           await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         } catch {
@@ -278,11 +307,31 @@ class DeskFlowViewer {
     }
 
     this.relayMode = false;
+    this.pendingIceCandidates = [];
     this.videoEl.hidden = false;
     this.canvasEl.hidden = true;
 
+    this.onStatusUpdate({
+      phase: 'connecting',
+      title: 'Starting Video Stream...',
+      subtitle: `Negotiating WebRTC with ${this.session.hostName}`,
+      transportLabel: this.session.targetSpec.mode === 'lan' ? 'LAN Direct' : 'P2P WebRTC',
+      peerLabel: this.session.hostName,
+    });
+
     const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
     this.pc = pc;
+
+    // If P2P UDP is blocked by Windows Firewall / symmetric NAT, fall back to WS Relay after 6s
+    clearTimeout(this.iceFallbackTimer);
+    this.iceFallbackTimer = setTimeout(() => {
+      if (this.session && !this.session.userCancelled && !this.relayMode) {
+        const st = this.pc ? this.pc.iceConnectionState : '';
+        if (st !== 'connected' && st !== 'completed') {
+          this.activateRelayFallback();
+        }
+      }
+    }, 6000);
 
     pc.addTransceiver('video', { direction: 'recvonly' });
 
@@ -303,6 +352,7 @@ class DeskFlowViewer {
     };
 
     pc.ontrack = (ev) => {
+      clearTimeout(this.iceFallbackTimer);
       const [stream] = ev.streams;
       if (stream) {
         this.videoEl.srcObject = stream;
@@ -332,6 +382,7 @@ class DeskFlowViewer {
 
       if (state === 'connected' || state === 'completed') {
         clearTimeout(this.iceRestartTimer);
+        clearTimeout(this.iceFallbackTimer);
         this.onStatusUpdate({
           phase: 'connected',
           transportLabel: this.session.targetSpec.mode === 'lan' ? 'LAN P2P' : 'P2P WebRTC',
@@ -662,12 +713,18 @@ class DeskFlowViewer {
     });
 
     clearTimeout(this.reconnectTimer);
+    const snap = {
+      connectedOnce: this.session.connectedOnce,
+      reconnectAttempts: this.session.reconnectAttempts,
+      startTime: this.startTime,
+    };
     this.reconnectTimer = setTimeout(() => {
       if (!this.session || this.session.userCancelled) return;
       this.startSession({
         targetSpec: this.session.targetSpec,
         authMode: this.session.authMode,
         explicitPassword: this.session.password,
+        _reconnectState: snap,
       });
     }, delayMs);
   }
@@ -676,7 +733,9 @@ class DeskFlowViewer {
     clearInterval(this.uptimeTimer);
     clearInterval(this.pingTimer);
     clearTimeout(this.iceRestartTimer);
+    clearTimeout(this.iceFallbackTimer);
     clearTimeout(this.reconnectTimer);
+    this.pendingIceCandidates = [];
     if (this.moveRaf) cancelAnimationFrame(this.moveRaf);
 
     if (this.unsubClipboard) {
