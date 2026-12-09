@@ -333,7 +333,21 @@ class DeskFlowViewer {
       }
     }, 6000);
 
-    pc.addTransceiver('video', { direction: 'recvonly' });
+    const videoTransceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+    if (typeof videoTransceiver.setCodecPreferences === 'function' && typeof RTCRtpReceiver.getCapabilities === 'function') {
+      try {
+        const caps = RTCRtpReceiver.getCapabilities('video');
+        if (caps && Array.isArray(caps.codecs)) {
+          const preferred = caps.codecs.filter((c) => /VP9|H264|AV1/i.test(c.mimeType));
+          const rest = caps.codecs.filter((c) => !/VP9|H264|AV1/i.test(c.mimeType));
+          if (preferred.length > 0) {
+            videoTransceiver.setCodecPreferences([...preferred, ...rest]);
+          }
+        }
+      } catch {
+        // ignore if unsupported
+      }
+    }
 
     const controlCh = pc.createDataChannel('control', { ordered: true });
     const pointerCh = pc.createDataChannel('pointer', { ordered: false, maxRetransmits: 0 });
@@ -358,6 +372,7 @@ class DeskFlowViewer {
         this.videoEl.srcObject = stream;
         this.videoEl.play().catch(() => {});
       }
+      this.stageEl.classList.toggle('remote-cursor-active', !this.viewOnly);
       this.onStatusUpdate({
         phase: 'connected',
         transportLabel: this.session.targetSpec.mode === 'lan' ? 'LAN P2P' : 'P2P WebRTC',
@@ -406,15 +421,38 @@ class DeskFlowViewer {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
+    const boostedSdp = this.boostVideoBitrateSdp(pc.localDescription.sdp);
+
     this.sendSessionSignal({
       type: 'webrtc-offer',
       targetId: this.session.targetSpec.deviceId || 'lan-host',
       sessionId: this.session.sessionId,
       sdp: {
         type: pc.localDescription.type,
-        sdp: pc.localDescription.sdp,
+        sdp: boostedSdp,
       },
     });
+  }
+
+  boostVideoBitrateSdp(sdp) {
+    if (!sdp) return sdp;
+    const lines = sdp.split('\r\n');
+    const out = [];
+    let inVideo = false;
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i];
+      if (line.startsWith('m=video ')) inVideo = true;
+      else if (line.startsWith('m=')) inVideo = false;
+
+      if (inVideo && line.startsWith('a=fmtp:') && !line.includes('apt=')) {
+        line += ';x-google-min-bitrate=6000;x-google-start-bitrate=15000;x-google-max-bitrate=45000';
+      }
+      out.push(line);
+      if (inVideo && line.startsWith('c=IN ')) {
+        out.push('b=AS:45000');
+      }
+    }
+    return out.join('\r\n');
   }
 
   async triggerIceRestart() {
@@ -698,7 +736,12 @@ class DeskFlowViewer {
 
   setViewOnly(enabled) {
     this.viewOnly = Boolean(enabled);
+    this.stageEl.classList.toggle('remote-cursor-active', !this.viewOnly && Boolean(this.session));
     if (this.viewOnly) this.sendControl({ t: 'release_all' });
+  }
+
+  minimizeHost() {
+    this.sendControl({ t: 'minimize-host' });
   }
 
   setClipboardEnabled(enabled) {
@@ -740,6 +783,7 @@ class DeskFlowViewer {
   }
 
   cleanupConnection(clearSession = true) {
+    this.stageEl.classList.remove('remote-cursor-active');
     clearInterval(this.uptimeTimer);
     clearInterval(this.pingTimer);
     clearTimeout(this.iceRestartTimer);

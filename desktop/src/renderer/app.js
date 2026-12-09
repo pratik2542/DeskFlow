@@ -51,6 +51,7 @@
   const selectScale = document.getElementById('select-scale');
   const btnViewOnly = document.getElementById('btn-view-only');
   const btnClipboardToggle = document.getElementById('btn-clipboard-toggle');
+  const btnMinimizeHost = document.getElementById('btn-minimize-host');
   const btnReleaseKeys = document.getElementById('btn-release-keys');
   const btnFullscreen = document.getElementById('btn-fullscreen');
   const btnDisconnectSession = document.getElementById('btn-disconnect-session');
@@ -639,6 +640,11 @@
     videoStage.focus({ preventScroll: true });
   });
 
+  btnMinimizeHost.addEventListener('click', () => {
+    viewer.minimizeHost();
+    videoStage.focus({ preventScroll: true });
+  });
+
   btnReleaseKeys.addEventListener('click', () => {
     viewer.releaseKeys();
     videoStage.focus({ preventScroll: true });
@@ -651,6 +657,10 @@
       document.exitFullscreen().catch(() => {});
     }
     videoStage.focus({ preventScroll: true });
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    btnFullscreen.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
   });
 
   btnDisconnectSession.addEventListener('click', () => viewer.disconnect(true));

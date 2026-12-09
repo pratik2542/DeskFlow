@@ -268,15 +268,17 @@ class DeskFlowHost {
 
   getQualityConstraints(quality) {
     switch (quality) {
+      case 'max120':
+        return { maxFrameRate: 120, maxWidth: 4096, maxHeight: 4096, maxBitrate: 45_000_000 };
       case 'ultra':
-        return { maxFrameRate: 60, maxWidth: 3840, maxHeight: 2160, maxBitrate: 12_000_000 };
+        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 30_000_000 };
       case 'balanced':
-        return { maxFrameRate: 30, maxWidth: 1920, maxHeight: 1200, maxBitrate: 5_000_000 };
+        return { maxFrameRate: 30, maxWidth: 2560, maxHeight: 2560, maxBitrate: 10_000_000 };
       case 'low':
-        return { maxFrameRate: 15, maxWidth: 1280, maxHeight: 800, maxBitrate: 1_500_000 };
+        return { maxFrameRate: 15, maxWidth: 1280, maxHeight: 1280, maxBitrate: 2_500_000 };
       case 'auto':
       default:
-        return { maxFrameRate: 45, maxWidth: 2560, maxHeight: 1600, maxBitrate: 8_000_000 };
+        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 22_000_000 };
     }
   }
 
@@ -402,13 +404,17 @@ class DeskFlowHost {
 
   async applyBitrate(session, quality) {
     if (!session.videoSender) return;
-    const { maxBitrate } = this.getQualityConstraints(quality);
+    const { maxBitrate, maxFrameRate } = this.getQualityConstraints(quality);
     try {
       const params = session.videoSender.getParameters();
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
+      params.degradationPreference = 'maintain-resolution';
       params.encodings[0].maxBitrate = maxBitrate;
+      params.encodings[0].maxFramerate = maxFrameRate;
+      params.encodings[0].priority = 'high';
+      params.encodings[0].networkPriority = 'high';
       await session.videoSender.setParameters(params);
     } catch {
       // ignore on platforms that restrict setParameters
@@ -466,6 +472,10 @@ class DeskFlowHost {
 
       case 'ping':
         this.sendControlToViewer(session, { t: 'pong', ts: msg.ts });
+        break;
+
+      case 'minimize-host':
+        window.deskflow.minimizeWindow();
         break;
 
       case 'switch-display': {

@@ -72,11 +72,15 @@ function createTrayIcon() {
 }
 
 function createWindow() {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const winWidth = Math.min(1160, Math.max(760, workArea.width - 40));
+  const winHeight = Math.min(800, Math.max(580, workArea.height - 40));
+
   mainWindow = new BrowserWindow({
-    width: 1220,
-    height: 820,
-    minWidth: 920,
-    minHeight: 620,
+    width: winWidth,
+    height: winHeight,
+    minWidth: 720,
+    minHeight: 540,
     title: 'DeskFlow',
     backgroundColor: '#0b0e14',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -364,6 +368,12 @@ function registerIpc() {
     if (!mainWindow) createWindow();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+  });
+
+  ipcMain.on('window:minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.minimize();
+    }
   });
 }
 

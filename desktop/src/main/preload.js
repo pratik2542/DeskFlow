@@ -49,7 +49,8 @@ contextBridge.exposeInMainWorld('deskflow', {
     return () => ipcRenderer.removeListener('lan:message', handler);
   },
 
-  // Window notification / bring to front for incoming interactive request
+  // Window notification / bring to front or minimize
   focusWindow: () => ipcRenderer.send('window:focus'),
+  minimizeWindow: () => ipcRenderer.send('window:minimize'),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
 });

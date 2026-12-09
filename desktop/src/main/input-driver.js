@@ -66,36 +66,99 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class DeskFlowWinInput {
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
-  public static void Init() {
-    try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { SetProcessDPIAware(); }
+  [StructLayout(LayoutKind.Sequential)]
+  struct INPUT {
+    public uint type;
+    public InputUnion U;
   }
-  public static void Move(int x, int y) { SetCursorPos(x, y); }
+  [StructLayout(LayoutKind.Explicit)]
+  struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct MOUSEINPUT {
+    public int dx;
+    public int dy;
+    public uint mouseData;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct KEYBDINPUT {
+    public ushort wVk;
+    public ushort wScan;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct HARDWAREINPUT {
+    public uint uMsg;
+    public ushort wParamL;
+    public ushort wParamH;
+  }
+
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+  public static void Init() {
+    bool ok = false;
+    try { ok = SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { ok = false; }
+    if (!ok) {
+      try { SetProcessDPIAware(); } catch {}
+    }
+  }
+
+  public static void Move(int x, int y) {
+    SetCursorPos(x, y);
+  }
+
   public static void MouseBtn(int x, int y, int btn, bool down) {
     SetCursorPos(x, y);
     uint flag = 0;
     if (btn == 0) flag = down ? 0x0002u : 0x0004u;
     else if (btn == 2) flag = down ? 0x0008u : 0x0010u;
     else flag = down ? 0x0020u : 0x0040u;
-    mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+
+    INPUT[] inp = new INPUT[1];
+    inp[0].type = 0;
+    inp[0].U.mi = new MOUSEINPUT { dwFlags = flag };
+    SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
   }
+
   public static void Wheel(int dx, int dy) {
-    if (dy != 0) mouse_event(0x0800u, 0, 0, dy, UIntPtr.Zero);
-    if (dx != 0) mouse_event(0x1000u, 0, 0, dx, UIntPtr.Zero);
+    if (dy != 0) {
+      INPUT[] inp = new INPUT[1];
+      inp[0].type = 0;
+      inp[0].U.mi = new MOUSEINPUT { dwFlags = 0x0800u, mouseData = unchecked((uint)dy) };
+      SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+    }
+    if (dx != 0) {
+      INPUT[] inp = new INPUT[1];
+      inp[0].type = 0;
+      inp[0].U.mi = new MOUSEINPUT { dwFlags = 0x1000u, mouseData = unchecked((uint)dx) };
+      SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+    }
   }
+
   private static bool IsExtended(byte vk) {
     return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C || vk == 0xA3 || vk == 0xA5;
   }
+
   public static void Key(byte vk, bool down) {
-    byte scan = (byte)MapVirtualKey(vk, 0);
+    ushort scan = (ushort)MapVirtualKey(vk, 0);
     uint flags = down ? 0u : 0x0002u;
     if (IsExtended(vk)) flags |= 0x0001u;
-    keybd_event(vk, scan, flags, UIntPtr.Zero);
+    INPUT[] inp = new INPUT[1];
+    inp[0].type = 1;
+    inp[0].U.ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags };
+    SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
   }
 }
 "@

@@ -174,6 +174,7 @@
 
     <!-- Active Remote Viewer Session View -->
     <main id="session-view" class="session-view" hidden>
+      <div id="fullscreen-hover-zone" class="fullscreen-hover-zone" aria-hidden="true"></div>
       <div class="session-toolbar" role="toolbar" aria-label="Remote session controls">
         <div class="toolbar-group">
           <span id="session-peer-label" class="toolbar-title">Remote PC</span>
@@ -192,8 +193,9 @@
           <label class="toolbar-select-wrap">
             <span class="sr-only">Stream quality</span>
             <select id="select-quality" class="toolbar-select" aria-label="Stream quality">
-              <option value="auto" selected>Auto (Smooth)</option>
-              <option value="ultra">Ultra 60 FPS</option>
+              <option value="auto" selected>Auto (Sharp 60 FPS)</option>
+              <option value="ultra">Ultra 60 FPS (Sharp)</option>
+              <option value="max120">Max 120 FPS (Sharp)</option>
               <option value="balanced">Balanced 30 FPS</option>
               <option value="low">Low Bandwidth 15 FPS</option>
             </select>
@@ -211,8 +213,9 @@
 
           <button type="button" id="btn-view-only" class="btn-toolbar" aria-pressed="false" title="Lock mouse and keyboard sending">Control On</button>
           <button type="button" id="btn-clipboard-toggle" class="btn-toolbar" aria-pressed="true" title="Toggle bidirectional clipboard sync">Clipboard</button>
+          <button type="button" id="btn-minimize-host" class="btn-toolbar" title="Minimize DeskFlow window on remote computer">Min Host</button>
           <button type="button" id="btn-release-keys" class="btn-toolbar" title="Release any stuck modifier keys">Unstick Keys</button>
-          <button type="button" id="btn-fullscreen" class="btn-toolbar" title="Toggle fullscreen">Fullscreen</button>
+          <button type="button" id="btn-fullscreen" class="btn-toolbar" title="Toggle fullscreen (hover top edge to show bar)">Fullscreen</button>
           <button type="button" id="btn-disconnect-session" class="btn-danger btn-compact">Disconnect</button>
         </div>
       </div>
