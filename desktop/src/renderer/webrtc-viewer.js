@@ -353,7 +353,7 @@ class DeskFlowViewer {
 
     pc.ontrack = (ev) => {
       clearTimeout(this.iceFallbackTimer);
-      const [stream] = ev.streams;
+      const stream = (ev.streams && ev.streams[0]) || (ev.track ? new MediaStream([ev.track]) : null);
       if (stream) {
         this.videoEl.srcObject = stream;
         this.videoEl.play().catch(() => {});

@@ -367,8 +367,9 @@
 
     pc.ontrack = (ev) => {
       clearTimeout(iceFallbackTimer);
-      if (ev.streams[0]) {
-        viewerVideo.srcObject = ev.streams[0];
+      const stream = (ev.streams && ev.streams[0]) || (ev.track ? new MediaStream([ev.track]) : null);
+      if (stream) {
+        viewerVideo.srcObject = stream;
         viewerVideo.play().catch(() => {});
       }
       viewerOverlay.hidden = true;

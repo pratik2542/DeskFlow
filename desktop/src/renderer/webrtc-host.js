@@ -366,6 +366,9 @@ class DeskFlowHost {
         if (videoTransceiver) {
           videoTransceiver.direction = 'sendonly';
           await videoTransceiver.sender.replaceTrack(track);
+          if (typeof videoTransceiver.sender.setStreams === 'function') {
+            videoTransceiver.sender.setStreams(session.stream);
+          }
           session.videoSender = videoTransceiver.sender;
         } else {
           session.videoSender = session.pc.addTrack(track, session.stream);

@@ -254,6 +254,7 @@
 
   .dashboard[hidden],
   .session-view[hidden],
+  .session-overlay[hidden],
   [hidden] {
     display: none;
   }
@@ -829,6 +830,10 @@
 }
 
 @layer utilities {
+  [hidden] {
+    display: none !important;
+  }
+
   .sr-only {
     position: absolute;
     inline-size: 1px;
