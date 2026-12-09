@@ -1,7 +1,11 @@
 {
   "name": "deskflow-desktop",
-  "version": "1.0.0",
-  "author": "DeskFlow",
+  "version": "1.0.1",
+  "author": {
+    "name": "pratik2542",
+    "email": "pratikmak2542@gmail.com"
+  },
+  "homepage": "https://github.com/pratik2542/DeskFlow",
   "private": true,
   "description": "DeskFlow cross-platform remote desktop host & viewer",
   "main": "src/main/main.js",
@@ -10,9 +14,9 @@
     "build:native": "node scripts/build-native.js",
     "sync:pwa": "node scripts/sync-pwa.js",
     "prepack": "npm run build:native && npm run sync:pwa",
-    "dist:mac": "npm run prepack && electron-builder --mac",
-    "dist:win": "npm run sync:pwa && electron-builder --win",
-    "dist:linux": "npm run sync:pwa && electron-builder --linux",
+    "dist:mac": "npm run prepack && electron-builder --mac --publish never",
+    "dist:win": "npm run sync:pwa && electron-builder --win --publish never",
+    "dist:linux": "npm run sync:pwa && electron-builder --linux --publish never",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
@@ -71,6 +75,11 @@
     },
     "linux": {
       "icon": "assets/icon.png",
+      "maintainer": "pratik2542 <pratikmak2542@gmail.com>",
+      "desktop": {
+        "Name": "DeskFlow",
+        "StartupWMClass": "deskflow"
+      },
       "target": [
         "AppImage",
         "deb"

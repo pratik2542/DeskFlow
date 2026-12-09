@@ -5,6 +5,9 @@ const path = require('path');
 
 const srcDir = path.resolve(__dirname, '..', '..', 'server', 'public');
 const dstDir = path.resolve(__dirname, '..', 'assets', 'pwa');
+const nativeBinDir = path.resolve(__dirname, '..', 'native', 'bin');
+
+fs.mkdirSync(nativeBinDir, { recursive: true });
 
 if (fs.existsSync(srcDir)) {
   fs.rmSync(dstDir, { recursive: true, force: true });
