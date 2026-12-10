@@ -642,10 +642,10 @@
     videoStage.focus({ preventScroll: true });
   });
 
-  let currentCursorMode = 'instant';
+  let currentCursorMode = 'remote';
   btnCursorMode.addEventListener('click', () => {
-    currentCursorMode = currentCursorMode === 'instant' ? 'remote' : 'instant';
-    btnCursorMode.textContent = currentCursorMode === 'instant' ? 'Cursor: Instant' : 'Cursor: Remote';
+    currentCursorMode = currentCursorMode === 'remote' ? 'instant' : 'remote';
+    btnCursorMode.textContent = currentCursorMode === 'remote' ? 'Cursor: Remote' : 'Cursor: Instant';
     viewer.setCursorMode(currentCursorMode);
     videoStage.focus({ preventScroll: true });
   });

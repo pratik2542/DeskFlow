@@ -26,8 +26,13 @@ class DeskFlowViewer {
     this.pc = null;
     this.controlChannel = null;
     this.pointerChannel = null;
+    this.video444Channel = null;
+    this.videoDecoder = null;
+    this.wcDecoderCfg = null;
+    this.wcNeedsKeyframe = true;
+    this.webCodecsActive = false;
     this.viewOnly = false;
-    this.cursorMode = 'instant';
+    this.cursorMode = 'remote';
     this.clipboardEnabled = true;
     this.relayMode = false;
 
@@ -368,8 +373,17 @@ class DeskFlowViewer {
 
     const controlCh = pc.createDataChannel('control', { ordered: true });
     const pointerCh = pc.createDataChannel('pointer', { ordered: false, maxRetransmits: 0 });
+    const video444Ch = pc.createDataChannel('video444', { ordered: true });
+    video444Ch.binaryType = 'arraybuffer';
     this.controlChannel = controlCh;
     this.pointerChannel = pointerCh;
+    this.video444Channel = video444Ch;
+
+    video444Ch.onmessage = (ev) => {
+      if (this.webCodecsActive && ev.data instanceof ArrayBuffer) {
+        this.handleWebCodecsChunk(ev.data);
+      }
+    };
 
     controlCh.onopen = () => {
       this.startHeartbeatAndClipboard();
@@ -614,12 +628,13 @@ class DeskFlowViewer {
    * accounting for object-fit: contain letterboxing/pillarboxing.
    */
   getNormalizedCoords(clientX, clientY) {
-    const el = this.relayMode ? this.canvasEl : this.videoEl;
+    const useCanvas = this.relayMode || this.webCodecsActive;
+    const el = useCanvas ? this.canvasEl : this.videoEl;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
 
-    const intrinsicW = this.relayMode ? el.width : el.videoWidth;
-    const intrinsicH = this.relayMode ? el.height : el.videoHeight;
+    const intrinsicW = useCanvas ? el.width : el.videoWidth;
+    const intrinsicH = useCanvas ? el.height : el.videoHeight;
     if (!intrinsicW || !intrinsicH) return null;
 
     const styleFit = getComputedStyle(el).objectFit;
@@ -790,7 +805,95 @@ class DeskFlowViewer {
   }
 
   setQuality(quality) {
+    if (quality === 'rgb444' && typeof VideoDecoder !== 'undefined') {
+      this.webCodecsActive = true;
+      this.wcNeedsKeyframe = true;
+      this.videoEl.hidden = true;
+      this.canvasEl.hidden = false;
+    } else {
+      this.stopWebCodecsDecoder();
+      if (!this.relayMode) {
+        this.videoEl.hidden = false;
+        this.canvasEl.hidden = true;
+      }
+    }
     this.sendControl({ t: 'set-quality', quality });
+  }
+
+  handleWebCodecsChunk(buf) {
+    if (buf.byteLength <= 17 || typeof VideoDecoder === 'undefined') return;
+    const bytes = new Uint8Array(buf);
+    const view = new DataView(buf);
+    const flags = bytes[0];
+    const isKey = (flags & 1) === 1;
+    const is444 = (flags & 2) === 2;
+    const w = view.getUint32(1, true);
+    const h = view.getUint32(5, true);
+    const ts = view.getFloat64(9, true);
+    const codec = is444 ? 'vp09.01.41.08' : 'vp09.00.41.08';
+
+    if (this.wcNeedsKeyframe && !isKey) return;
+    if (isKey) this.wcNeedsKeyframe = false;
+
+    const cfgKey = `${codec}:${w}x${h}`;
+    if (!this.videoDecoder || this.wcDecoderCfg !== cfgKey) {
+      if (this.videoDecoder) {
+        try {
+          this.videoDecoder.close();
+        } catch {
+          // ignore
+        }
+      }
+      this.wcDecoderCfg = cfgKey;
+      this.videoDecoder = new VideoDecoder({
+        output: (frame) => {
+          const cw = frame.displayWidth || frame.codedWidth;
+          const ch = frame.displayHeight || frame.codedHeight;
+          if (this.canvasEl.width !== cw || this.canvasEl.height !== ch) {
+            this.canvasEl.width = cw;
+            this.canvasEl.height = ch;
+          }
+          const ctx = this.canvasEl.getContext('2d');
+          ctx.drawImage(frame, 0, 0, cw, ch);
+          frame.close();
+        },
+        error: () => {
+          this.wcNeedsKeyframe = true;
+        },
+      });
+      this.videoDecoder.configure({
+        codec,
+        codedWidth: w,
+        codedHeight: h,
+        optimizeForLatency: true,
+      });
+    }
+
+    try {
+      this.videoDecoder.decode(
+        new EncodedVideoChunk({
+          type: isKey ? 'key' : 'delta',
+          timestamp: ts,
+          data: bytes.subarray(17),
+        })
+      );
+    } catch {
+      this.wcNeedsKeyframe = true;
+    }
+  }
+
+  stopWebCodecsDecoder() {
+    this.webCodecsActive = false;
+    this.wcDecoderCfg = null;
+    this.wcNeedsKeyframe = true;
+    if (this.videoDecoder) {
+      try {
+        this.videoDecoder.close();
+      } catch {
+        // ignore
+      }
+      this.videoDecoder = null;
+    }
   }
 
   setViewOnly(enabled) {
@@ -876,8 +979,10 @@ class DeskFlowViewer {
       }
       this.pc = null;
     }
+    this.stopWebCodecsDecoder();
     this.controlChannel = null;
     this.pointerChannel = null;
+    this.video444Channel = null;
     this.videoEl.srcObject = null;
     this.lastRttMs = null;
 

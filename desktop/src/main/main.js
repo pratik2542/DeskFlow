@@ -386,6 +386,7 @@ function registerIpc() {
 
   ipcMain.on('window:minimize', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.blur();
       mainWindow.minimize();
     }
   });

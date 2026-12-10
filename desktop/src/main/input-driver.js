@@ -5,16 +5,22 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { resolveKey } = require('../common/keymap');
 
+const EXTENDED_WIN_VKS = new Set([
+  0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+  0x2d, 0x2e, 0x5b, 0x5c, 0xa3, 0xa5,
+]);
+
 /**
  * Cross-platform low-latency input injector.
+ * - Windows: Direct in-process Win32 FFI via koffi (user32.dll) for ~2us latency (with PowerShell fallback)
  * - macOS: persistent compiled Swift CoreGraphics (CGEvent) daemon
- * - Windows: persistent PowerShell + compiled C# user32.dll SendInput daemon
- * - Linux: persistent xdotool stdin daemon (or ydotool on Wayland)
+ * - Linux: persistent xdotool stdin daemon
  */
 class InputDriver {
   constructor() {
     this.platform = process.platform;
     this.proc = null;
+    this.winApi = null;
     this.pressedButtons = new Set();
     this.pressedKeys = new Set();
     this.lastPos = { x: 0, y: 0 };
@@ -31,7 +37,59 @@ class InputDriver {
     return devPath;
   }
 
+  initWindowsKoffi() {
+    if (this.winApi) return true;
+    try {
+      const koffi = require('koffi');
+      const user32 = koffi.load('user32.dll');
+      const SetProcessDPIAware = user32.func('bool __stdcall SetProcessDPIAware()');
+      let SetProcessDpiAwarenessContext = null;
+      try {
+        SetProcessDpiAwarenessContext = user32.func('bool __stdcall SetProcessDpiAwarenessContext(intptr_t value)');
+      } catch {
+        SetProcessDpiAwarenessContext = null;
+      }
+
+      const SetCursorPos = user32.func('bool __stdcall SetCursorPos(int x, int y)');
+      const mouseEvent = user32.func(
+        'void __stdcall mouse_event(uint32_t dwFlags, int dx, int dy, uint32_t dwData, uintptr_t dwExtraInfo)'
+      );
+      const keybdEvent = user32.func(
+        'void __stdcall keybd_event(uint8_t bVk, uint8_t bScan, uint32_t dwFlags, uintptr_t dwExtraInfo)'
+      );
+      const MapVirtualKeyA = user32.func('uint32_t __stdcall MapVirtualKeyA(uint32_t uCode, uint32_t uMapType)');
+
+      let dpiOk = false;
+      if (SetProcessDpiAwarenessContext) {
+        try {
+          dpiOk = Boolean(SetProcessDpiAwarenessContext(-4));
+        } catch {
+          dpiOk = false;
+        }
+      }
+      if (!dpiOk) {
+        try {
+          SetProcessDPIAware();
+        } catch {
+          // ignore
+        }
+      }
+
+      this.winApi = { SetCursorPos, mouseEvent, keybdEvent, MapVirtualKeyA };
+      console.log('[InputDriver] Windows direct user32.dll FFI ready');
+      return true;
+    } catch (err) {
+      console.warn('[InputDriver] koffi init failed, falling back to PowerShell:', err.message);
+      this.winApi = null;
+      return false;
+    }
+  }
+
   start() {
+    if (this.platform === 'win32') {
+      if (this.initWindowsKoffi()) return;
+    }
+
     if (this.proc) return;
 
     if (this.platform === 'darwin') {
@@ -60,141 +118,52 @@ class InputDriver {
         }
       });
     } else if (this.platform === 'win32') {
-      const winBin = this.getNativeBinaryPath('win-input.exe');
-      if (fs.existsSync(winBin)) {
-        this.proc = spawn(winBin, [], {
-          stdio: ['pipe', 'ignore', 'pipe'],
-          windowsHide: true,
-        });
-        if (this.proc.stderr) {
-          this.proc.stderr.on('data', (d) => {
-            const text = d.toString('utf8').trim();
-            if (text) console.warn('[InputDriver/win-input]', text);
-          });
-        }
-      } else {
-        const psScript = `
+      const psScript = `
 $ErrorActionPreference = 'Continue'
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class DeskFlowWinInput {
-  [StructLayout(LayoutKind.Sequential)]
-  struct INPUT {
-    public uint type;
-    public InputUnion U;
-  }
-  [StructLayout(LayoutKind.Explicit)]
-  struct InputUnion {
-    [FieldOffset(0)] public MOUSEINPUT mi;
-    [FieldOffset(0)] public KEYBDINPUT ki;
-    [FieldOffset(0)] public HARDWAREINPUT hi;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  struct MOUSEINPUT {
-    public int dx;
-    public int dy;
-    public uint mouseData;
-    public uint dwFlags;
-    public uint time;
-    public IntPtr dwExtraInfo;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  struct KEYBDINPUT {
-    public ushort wVk;
-    public ushort wScan;
-    public uint dwFlags;
-    public uint time;
-    public IntPtr dwExtraInfo;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  struct HARDWAREINPUT {
-    public uint uMsg;
-    public ushort wParamL;
-    public ushort wParamH;
-  }
-
-  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [DllImport("user32.dll")] static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint uCode, uint uMapType);
-
-  public static void Init() {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+  public static void Run() {
     bool ok = false;
     try { ok = SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { ok = false; }
-    if (!ok) {
-      try { SetProcessDPIAware(); } catch {}
-    }
-  }
-
-  public static void Move(int x, int y) {
-    SetCursorPos(x, y);
-  }
-
-  public static void MouseBtn(int x, int y, int btn, bool down) {
-    SetCursorPos(x, y);
-    uint flag = 0;
-    if (btn == 0) flag = down ? 0x0002u : 0x0004u;
-    else if (btn == 2) flag = down ? 0x0008u : 0x0010u;
-    else flag = down ? 0x0020u : 0x0040u;
-
-    INPUT[] inp = new INPUT[1];
-    inp[0].type = 0;
-    inp[0].U.mi = new MOUSEINPUT { dwFlags = flag };
-    SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
-  }
-
-  public static void Wheel(int dx, int dy) {
-    if (dy != 0) {
-      INPUT[] inp = new INPUT[1];
-      inp[0].type = 0;
-      inp[0].U.mi = new MOUSEINPUT { dwFlags = 0x0800u, mouseData = unchecked((uint)dy) };
-      SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
-    }
-    if (dx != 0) {
-      INPUT[] inp = new INPUT[1];
-      inp[0].type = 0;
-      inp[0].U.mi = new MOUSEINPUT { dwFlags = 0x1000u, mouseData = unchecked((uint)dx) };
-      SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
-    }
-  }
-
-  private static bool IsExtended(byte vk) {
-    return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C || vk == 0xA3 || vk == 0xA5;
-  }
-
-  public static void Key(byte vk, bool down) {
-    ushort scan = (ushort)MapVirtualKey(vk, 0);
-    uint flags = down ? 0u : 0x0002u;
-    if (IsExtended(vk)) flags |= 0x0001u;
-    INPUT[] inp = new INPUT[1];
-    inp[0].type = 1;
-    inp[0].U.ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags };
-    SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
-  }
-
-  public static void Run() {
-    Init();
+    if (!ok) { try { SetProcessDPIAware(); } catch {} }
     string line;
     while ((line = Console.In.ReadLine()) != null) {
+      line = line.Trim();
       if (line.Length == 0) continue;
       string[] p = line.Split(' ');
+      if (p.Length == 0 || p[0].Length == 0) continue;
       char cmd = p[0][0];
       if (cmd == 'M' && p.Length >= 3) {
-        int x, y;
-        if (int.TryParse(p[1], out x) && int.TryParse(p[2], out y)) Move(x, y);
+        int x, y; if (int.TryParse(p[1], out x) && int.TryParse(p[2], out y)) SetCursorPos(x, y);
       } else if (cmd == 'B' && p.Length >= 5) {
-        int x, y, btn;
-        if (int.TryParse(p[1], out x) && int.TryParse(p[2], out y) && int.TryParse(p[3], out btn)) {
-          MouseBtn(x, y, btn, p[4] == "1");
+        int x, y, b;
+        if (int.TryParse(p[1], out x) && int.TryParse(p[2], out y) && int.TryParse(p[3], out b)) {
+          SetCursorPos(x, y);
+          bool down = p[4] == "1";
+          uint f = b == 0 ? (down ? 2u : 4u) : (b == 2 ? (down ? 8u : 16u) : (down ? 32u : 64u));
+          mouse_event(f, 0, 0, 0, UIntPtr.Zero);
         }
       } else if (cmd == 'W' && p.Length >= 3) {
         int dx, dy;
-        if (int.TryParse(p[1], out dx) && int.TryParse(p[2], out dy)) Wheel(dx, dy);
+        if (int.TryParse(p[1], out dx) && int.TryParse(p[2], out dy)) {
+          if (dy != 0) mouse_event(0x0800u, 0, 0, unchecked((uint)dy), UIntPtr.Zero);
+          if (dx != 0) mouse_event(0x1000u, 0, 0, unchecked((uint)dx), UIntPtr.Zero);
+        }
       } else if (cmd == 'K' && p.Length >= 3) {
         int vk;
-        if (int.TryParse(p[1], out vk)) Key((byte)vk, p[2] == "1");
+        if (int.TryParse(p[1], out vk)) {
+          byte sc = (byte)MapVirtualKey((uint)vk, 0);
+          uint fl = p[2] == "1" ? 0u : 2u;
+          keybd_event((byte)vk, sc, fl, UIntPtr.Zero);
+        }
       }
     }
   }
@@ -214,12 +183,11 @@ public static class DeskFlowWinInput {
           windowsHide: true,
         }
       );
-        if (this.proc.stderr) {
-          this.proc.stderr.on('data', (d) => {
-            const text = d.toString('utf8').trim();
-            if (text) console.warn('[InputDriver/win32]', text);
-          });
-        }
+      if (this.proc.stderr) {
+        this.proc.stderr.on('data', (d) => {
+          const text = d.toString('utf8').trim();
+          if (text) console.warn('[InputDriver/win32]', text);
+        });
       }
     } else {
       // Linux: persistent xdotool stdin loop
@@ -267,6 +235,10 @@ public static class DeskFlowWinInput {
     const rx = Math.round(x);
     const ry = Math.round(y);
     this.lastPos = { x: rx, y: ry };
+    if (this.platform === 'win32' && this.winApi) {
+      this.winApi.SetCursorPos(rx, ry);
+      return;
+    }
     if (this.platform === 'darwin') {
       const drag = this.pressedButtons.size > 0;
       const btn = drag ? Array.from(this.pressedButtons)[0] : 0;
@@ -285,6 +257,16 @@ public static class DeskFlowWinInput {
     if (down) this.pressedButtons.add(button);
     else this.pressedButtons.delete(button);
 
+    if (this.platform === 'win32' && this.winApi) {
+      this.winApi.SetCursorPos(rx, ry);
+      let flag = 0;
+      if (button === 0) flag = down ? 0x0002 : 0x0004;
+      else if (button === 2) flag = down ? 0x0008 : 0x0010;
+      else flag = down ? 0x0020 : 0x0040;
+      this.winApi.mouseEvent(flag, 0, 0, 0, 0);
+      return;
+    }
+
     if (this.platform === 'darwin') {
       this.writeLine(JSON.stringify({ t: down ? 'down' : 'up', x: rx, y: ry, btn: button }));
     } else if (this.platform === 'win32') {
@@ -301,11 +283,21 @@ public static class DeskFlowWinInput {
     const rdy = Math.round(dy || 0);
     if (rdx === 0 && rdy === 0) return;
 
+    if (this.platform === 'win32' && this.winApi) {
+      if (rdy !== 0) {
+        const winDy = Math.sign(-rdy) * Math.max(60, Math.min(240, Math.abs(rdy)));
+        this.winApi.mouseEvent(0x0800, 0, 0, winDy >>> 0, 0);
+      }
+      if (rdx !== 0) {
+        const winDx = Math.sign(rdx) * Math.max(60, Math.min(240, Math.abs(rdx)));
+        this.winApi.mouseEvent(0x1000, 0, 0, winDx >>> 0, 0);
+      }
+      return;
+    }
+
     if (this.platform === 'darwin') {
-      // Browser deltaY > 0 means scroll down; macOS CGEvent pixel wheel1 < 0 scrolls down
       this.writeLine(JSON.stringify({ t: 'wheel', dx: -rdx, dy: -rdy }));
     } else if (this.platform === 'win32') {
-      // Win32 mouse_event wheel: +120 scrolls up, -120 scrolls down
       const winDy = rdy !== 0 ? Math.sign(-rdy) * Math.max(40, Math.min(240, Math.abs(rdy))) : 0;
       const winDx = rdx !== 0 ? Math.sign(rdx) * Math.max(40, Math.min(240, Math.abs(rdx))) : 0;
       this.writeLine(`W ${winDx} ${winDy}`);
@@ -322,7 +314,6 @@ public static class DeskFlowWinInput {
   keyEvent({ code, down, mods = [], key }) {
     const mapped = resolveKey(code, this.platform);
     if (mapped === null || mapped === undefined) {
-      // Fallback for international unicode characters on keydown
       if (down && key && key.length === 1 && this.platform === 'darwin') {
         this.writeLine(JSON.stringify({ t: 'text', text: key }));
       }
@@ -331,6 +322,15 @@ public static class DeskFlowWinInput {
 
     if (down) this.pressedKeys.add(code);
     else this.pressedKeys.delete(code);
+
+    if (this.platform === 'win32' && this.winApi) {
+      const vk = mapped & 0xff;
+      const scan = this.winApi.MapVirtualKeyA(vk, 0) & 0xff;
+      let flags = down ? 0 : 0x0002;
+      if (EXTENDED_WIN_VKS.has(vk)) flags |= 0x0001;
+      this.winApi.keybdEvent(vk, scan, flags, 0);
+      return;
+    }
 
     if (this.platform === 'darwin') {
       this.writeLine(JSON.stringify({ t: 'key', code: mapped, down: Boolean(down), mods }));

@@ -266,12 +266,13 @@ class DeskFlowHost {
     });
 
     if (cfg.autoMinimizeHost) {
-      setTimeout(() => window.deskflow.minimizeWindow(), 250);
+      window.deskflow.minimizeWindow();
     }
   }
 
   getQualityConstraints(quality) {
     switch (quality) {
+      case 'rgb444':
       case 'max120':
         return { maxFrameRate: 120, maxWidth: 4096, maxHeight: 4096, maxBitrate: 50_000_000 };
       case 'ultra':
@@ -288,22 +289,6 @@ class DeskFlowHost {
 
   async captureDisplayStream(sourceId, quality) {
     const q = this.getQualityConstraints(quality);
-    if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
-      try {
-        await window.deskflow.prepareCapture(sourceId);
-        return await navigator.mediaDevices.getDisplayMedia({
-          audio: false,
-          video: {
-            cursor: 'never',
-            width: { max: q.maxWidth },
-            height: { max: q.maxHeight },
-            frameRate: { ideal: q.maxFrameRate, max: q.maxFrameRate },
-          },
-        });
-      } catch {
-        // Fallback to chromeMediaSource desktop capture below
-      }
-    }
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -356,6 +341,10 @@ class DeskFlowHost {
         const ch = ev.channel;
         if (ch.label === 'control') {
           session.controlChannel = ch;
+        } else if (ch.label === 'video444') {
+          ch.binaryType = 'arraybuffer';
+          session.video444Channel = ch;
+          return;
         }
         ch.onmessage = (msgEv) => {
           let payload;
@@ -386,7 +375,7 @@ class DeskFlowHost {
     if (!session.videoSender) {
       const track = session.stream.getVideoTracks()[0];
       if (track) {
-        track.contentHint = 'detail';
+        track.contentHint = 'text';
         const videoTransceiver = session.pc
           .getTransceivers()
           .find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video');
@@ -510,7 +499,7 @@ class DeskFlowHost {
           const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
           const newTrack = newStream.getVideoTracks()[0];
           if (newTrack) {
-            newTrack.contentHint = 'detail';
+            newTrack.contentHint = 'text';
             if (session.videoSender) {
               await session.videoSender.replaceTrack(newTrack);
             }
@@ -522,6 +511,9 @@ class DeskFlowHost {
             if (session.relayVideoEl) {
               session.relayVideoEl.srcObject = newStream;
             }
+            if (session.quality === 'rgb444') {
+              this.startWebCodecs444(session);
+            }
           }
         } catch (err) {
           console.warn('[Host] Display switch failed:', err);
@@ -531,6 +523,11 @@ class DeskFlowHost {
 
       case 'set-quality': {
         session.quality = msg.quality || 'auto';
+        if (session.quality === 'rgb444') {
+          this.startWebCodecs444(session);
+        } else {
+          this.stopWebCodecs444(session);
+        }
         await this.applyBitrate(session, session.quality);
         const target = session.displays.find((d) => String(d.id) === String(session.activeDisplayId));
         if (target && target.sourceId) {
@@ -538,7 +535,7 @@ class DeskFlowHost {
             const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
             const newTrack = newStream.getVideoTracks()[0];
             if (newTrack && session.videoSender) {
-              newTrack.contentHint = 'detail';
+              newTrack.contentHint = 'text';
               await session.videoSender.replaceTrack(newTrack);
               if (session.stream) {
                 for (const t of session.stream.getTracks()) t.stop();
@@ -546,6 +543,9 @@ class DeskFlowHost {
               session.stream = newStream;
               if (session.relayVideoEl) {
                 session.relayVideoEl.srcObject = newStream;
+              }
+              if (session.quality === 'rgb444') {
+                this.startWebCodecs444(session);
               }
             }
           } catch {
@@ -597,6 +597,148 @@ class DeskFlowHost {
     }, 85); // ~12 FPS fallback relay when UDP/WebRTC is completely blocked
   }
 
+  async startWebCodecs444(session) {
+    this.stopWebCodecs444(session);
+    if (
+      !session.stream ||
+      !session.video444Channel ||
+      typeof VideoEncoder === 'undefined' ||
+      typeof MediaStreamTrackProcessor === 'undefined'
+    ) {
+      return;
+    }
+    const track = session.stream.getVideoTracks()[0];
+    if (!track) return;
+
+    const settings = track.getSettings ? track.getSettings() : {};
+    const initW = settings.width || 1920;
+    const initH = settings.height || 1080;
+
+    let codec = 'vp09.01.41.08';
+    let codecFlag = 1;
+    try {
+      const sup444 = await VideoEncoder.isConfigSupported({
+        codec,
+        width: initW,
+        height: initH,
+        bitrate: 40_000_000,
+        framerate: 60,
+        latencyMode: 'realtime',
+      });
+      if (!sup444.supported) {
+        codec = 'vp09.00.41.08';
+        codecFlag = 0;
+      }
+    } catch {
+      codec = 'vp09.00.41.08';
+      codecFlag = 0;
+    }
+
+    const abortCtrl = new AbortController();
+    session.wc444 = { abortCtrl, encoder: null, activeW: 0, activeH: 0, frameIdx: 0 };
+
+    const ensureEncoder = (w, h) => {
+      if (!session.wc444 || abortCtrl.signal.aborted) return null;
+      if (session.wc444.encoder && session.wc444.activeW === w && session.wc444.activeH === h) {
+        return session.wc444.encoder;
+      }
+      if (session.wc444.encoder) {
+        try {
+          session.wc444.encoder.close();
+        } catch {
+          // ignore
+        }
+      }
+      const enc = new VideoEncoder({
+        output: (chunk) => {
+          const ch = session.video444Channel;
+          if (!ch || ch.readyState !== 'open') return;
+          if (chunk.type !== 'key' && ch.bufferedAmount > 2_000_000) return;
+
+          const headerLen = 17;
+          const out = new Uint8Array(headerLen + chunk.byteLength);
+          const view = new DataView(out.buffer);
+          out[0] = chunk.type === 'key' ? 1 : 0;
+          view.setUint32(1, w, true);
+          view.setUint32(5, h, true);
+          view.setFloat64(9, chunk.timestamp || 0, true);
+          // Bit 1 of byte 0 carries codecFlag (4:4:4 vs 4:2:0)
+          if (codecFlag === 1) out[0] |= 2;
+          chunk.copyTo(out.subarray(headerLen));
+          try {
+            ch.send(out.buffer);
+          } catch {
+            // ignore
+          }
+        },
+        error: () => {},
+      });
+      enc.configure({
+        codec,
+        width: w,
+        height: h,
+        bitrate: 40_000_000,
+        framerate: 60,
+        latencyMode: 'realtime',
+      });
+      session.wc444.encoder = enc;
+      session.wc444.activeW = w;
+      session.wc444.activeH = h;
+      session.wc444.frameIdx = 0;
+      return enc;
+    };
+
+    try {
+      const processor = new MediaStreamTrackProcessor({ track });
+      const reader = processor.readable.getReader();
+      session.wc444.reader = reader;
+
+      (async () => {
+        try {
+          while (!abortCtrl.signal.aborted) {
+            const { value: frame, done } = await reader.read();
+            if (done || !frame) break;
+            if (session.quality !== 'rgb444' || abortCtrl.signal.aborted) {
+              frame.close();
+              break;
+            }
+            const enc = ensureEncoder(frame.codedWidth || frame.displayWidth, frame.codedHeight || frame.displayHeight);
+            if (enc && enc.encodeQueueSize < 3) {
+              const isKey = session.wc444.frameIdx % 120 === 0;
+              session.wc444.frameIdx += 1;
+              enc.encode(frame, { keyFrame: isKey });
+            }
+            frame.close();
+          }
+        } catch {
+          // stream ended
+        }
+      })();
+    } catch {
+      this.stopWebCodecs444(session);
+    }
+  }
+
+  stopWebCodecs444(session) {
+    if (!session.wc444) return;
+    try {
+      session.wc444.abortCtrl.abort();
+    } catch {
+      // ignore
+    }
+    if (session.wc444.reader) {
+      session.wc444.reader.cancel().catch(() => {});
+    }
+    if (session.wc444.encoder) {
+      try {
+        session.wc444.encoder.close();
+      } catch {
+        // ignore
+      }
+    }
+    session.wc444 = null;
+  }
+
   stopRelayLoop(session) {
     if (session.relayTimer) {
       clearInterval(session.relayTimer);
@@ -614,6 +756,7 @@ class DeskFlowHost {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
+    this.stopWebCodecs444(session);
     this.stopRelayLoop(session);
 
     if (session.pc) {
