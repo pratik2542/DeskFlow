@@ -12,7 +12,12 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,6 +26,14 @@ jobs:
       - run: npm --prefix server install
       - run: npm --prefix desktop install
       - run: npm test
+      - name: Set up Windows native test SDK
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Test native Windows protocol and layouts
+        if: runner.os == 'Windows'
+        run: npm --prefix desktop run test:windows-service
 
   build-desktop:
     needs: test

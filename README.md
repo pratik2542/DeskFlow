@@ -87,7 +87,8 @@ To connect from anywhere else (travel, mobile data, work):
 
 ## Code signing policy
 
-**Status: SignPath integration implemented; application not submitted or approved.**
+**Status: SignPath integration implemented; application submitted December 11,
+2026, awaiting provider approval.**
 No SignPath-signed DeskFlow release is currently available. Self-signed certificates
 are not a substitute for trusted release signatures.
 
@@ -164,7 +165,9 @@ After SignPath accepts the project and its artifact policies, configure:
   DeskFlow PE files, including the NSIS uninstaller and installer. Confirm Electron
   launcher eligibility and metadata restrictions with SignPath.
 
-The workflow uses GitHub-hosted runners, Node 24, and .NET 10. It discovers
+The workflow tests JavaScript on Linux and Windows, including the real Electron
+input-port test on Windows and native protocol/layout tests with .NET 10.
+It uses GitHub-hosted runners and Node 24. It discovers
 `signtool.exe`, passes GitHub artifact-runtime credentials to the signing hooks,
 and checks out the official SignPath action at a pinned revision. Its signing
 job has read-only repository access; only a separate release job can publish.

@@ -6,6 +6,10 @@
     "email": "pratikmak2542@gmail.com"
   },
   "homepage": "https://github.com/pratik2542/DeskFlow",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pratik2542/DeskFlow.git"
+  },
   "private": true,
   "license": "MIT",
   "description": "DeskFlow cross-platform remote desktop host & viewer",
