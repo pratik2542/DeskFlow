@@ -10,6 +10,11 @@ class DeskFlowHost {
     this.pendingChallenges = new Map(); // sessionId -> { nonce, fromId, transport, lanClientId, authMode }
     this.sessions = new Map(); // sessionId -> sessionObj
     this.unsubClipboard = null;
+    this.unsubNativeDesktop = null;
+    this.nativeSecure = false;
+    this.nativeGeneration = 0;
+    this.processingNativeFrame = false;
+    this.nativeStatus = { state: 'idle' };
   }
 
   async handleSignal(msg) {
@@ -232,6 +237,23 @@ class DeskFlowHost {
     }
 
     this.sessions.set(info.sessionId, session);
+    if (window.deskflow.platform === 'win32' && window.deskflow.onNativeDesktop) {
+      if (!this.unsubNativeDesktop) {
+        this.unsubNativeDesktop = window.deskflow.onNativeDesktop((message) => {
+          this.handleNativeDesktop(message).catch((error) => {
+            console.error('[Host] Native desktop failed:', error);
+            this.nativeGeneration++;
+            this.nativeSecure = false;
+            this.nativeStatus = { state: 'failed', message: error.message };
+            for (const s of this.sessions.values()) {
+              s.nativeFailed = true;
+              this.sendControlToViewer(s, { t: 'native-status', state: 'failed', message: error.message });
+            }
+          });
+        });
+      }
+      window.deskflow.startNativeDesktop(info.sessionId);
+    }
     await window.deskflow.setSessionPowerLock(true);
     await window.deskflow.startClipboardSync();
 
@@ -283,7 +305,123 @@ class DeskFlowHost {
         return { maxFrameRate: 15, maxWidth: 1280, maxHeight: 1280, maxBitrate: 2_500_000 };
       case 'auto':
       default:
-        return { maxFrameRate: 60, maxWidth: 4096, maxHeight: 4096, maxBitrate: 25_000_000 };
+        return { maxFrameRate: 60, maxWidth: 2560, maxHeight: 2560, maxBitrate: 12_000_000 };
+    }
+  }
+
+  async setSessionVideoTrack(session) {
+    const update = (session.videoTrackUpdate || Promise.resolve()).then(async () => {
+      if (session.closed) return;
+      const stream = session.nativeActive ? session.nativeStream : session.stream;
+      const track = stream?.getVideoTracks()[0];
+      if (!track) throw new Error('Host output video track is unavailable');
+      if (session.relayVideoEl) session.relayVideoEl.srcObject = stream;
+      if (!session.videoSender) return;
+      await session.videoSender.replaceTrack(track);
+    });
+    // Keep later restoration attempts possible while surfacing this failure to its caller.
+    session.videoTrackUpdate = update.catch((error) => {
+      console.error('[Host] Output video track replacement failed:', error);
+    });
+    await update;
+  }
+
+  async replaceCaptureStream(session, stream) {
+    if (session.closed) {
+      for (const track of stream.getTracks()) track.stop();
+      return false;
+    }
+    const previous = session.stream;
+    session.stream = stream;
+    try {
+      await this.setSessionVideoTrack(session);
+    } catch (error) {
+      if (session.stream === stream) session.stream = previous;
+      for (const track of stream.getTracks()) track.stop();
+      throw error;
+    }
+    if (previous && previous !== stream) {
+      for (const track of previous.getTracks()) track.stop();
+    }
+    return !session.closed;
+  }
+
+  async handleNativeDesktop(message) {
+    if (message.t === 'status') {
+      this.nativeStatus = message;
+      for (const session of this.sessions.values()) {
+        this.sendControlToViewer(session, { ...message, t: 'native-status' });
+      }
+      if (message.state === 'failed' || message.state === 'unavailable') {
+        const wasSecure = this.nativeSecure;
+        this.nativeGeneration++;
+        this.nativeSecure = false;
+        // Do not silently restore a frozen ordinary capture if the privileged agent failed.
+        for (const session of this.sessions.values()) {
+          if (session.nativeActive || wasSecure) session.nativeFailed = true;
+        }
+      }
+      return;
+    }
+    if (message.t === 'desktop') {
+      this.nativeGeneration++;
+      this.nativeSecure = message.secure;
+      if (message.secure) window.deskflow.releaseAllInputs();
+      if (!message.secure) {
+        for (const session of this.sessions.values()) {
+          if (!session.nativeActive) continue;
+          session.nativeActive = false;
+          session.nativeFailed = false;
+          await this.setSessionVideoTrack(session);
+          if (session.closed) continue;
+          this.sendControlToViewer(session, { t: 'native-desktop', active: false });
+          if (session.nativeCanvas) session.nativeCanvas.getContext('2d').clearRect(
+            0, 0, session.nativeCanvas.width, session.nativeCanvas.height);
+          if (session.quality === 'rgb444') await this.startWebCodecs444(session);
+        }
+      }
+      return;
+    }
+    if (message.t !== 'frame' || !this.nativeSecure || this.processingNativeFrame) return;
+    const generation = this.nativeGeneration;
+    this.processingNativeFrame = true;
+    let image;
+    try {
+      image = await createImageBitmap(new Blob([message.jpeg], { type: 'image/jpeg' }));
+      if (generation !== this.nativeGeneration || !this.nativeSecure) return;
+      const bounds = message.bounds;
+      for (const session of this.sessions.values()) {
+        const display = session.displays.find((d) => String(d.id) === String(session.activeDisplayId));
+        const target = display?.inputBounds || display?.bounds;
+        if (!target) throw new Error('Native output display bounds are unavailable');
+        if (target.x < bounds.x || target.y < bounds.y ||
+            target.x + target.width > bounds.x + bounds.width ||
+            target.y + target.height > bounds.y + bounds.height) {
+          throw new Error('Selected monitor is unavailable on the protected desktop');
+        }
+        if (!session.nativeCanvas) session.nativeCanvas = document.createElement('canvas');
+        const canvas = session.nativeCanvas;
+        if (canvas.width !== target.width || canvas.height !== target.height) {
+          canvas.width = target.width;
+          canvas.height = target.height;
+        }
+        canvas.getContext('2d').drawImage(image,
+          (target.x - bounds.x) * image.width / bounds.width,
+          (target.y - bounds.y) * image.height / bounds.height,
+          target.width * image.width / bounds.width, target.height * image.height / bounds.height,
+          0, 0, canvas.width, canvas.height);
+        if (!session.nativeStream) session.nativeStream = canvas.captureStream(10);
+        if (!session.nativeActive) {
+          session.nativeActive = true;
+          this.stopWebCodecs444(session);
+          await this.setSessionVideoTrack(session);
+          if (session.closed || generation !== this.nativeGeneration) continue;
+          this.sendControlToViewer(session, { t: 'native-desktop', active: true });
+        }
+      }
+    } finally {
+      image?.close();
+      this.processingNativeFrame = false;
     }
   }
 
@@ -359,12 +497,13 @@ class DeskFlowHost {
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
-          this.applyBitrate(session, session.quality);
           if (this.getConfig().autoMinimizeHost) {
             window.deskflow.minimizeWindow();
           }
         } else if (pc.connectionState === 'closed') {
           this.closeSession(session.sessionId);
+        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          window.deskflow.releaseAllInputs();
         }
       };
     }
@@ -375,21 +514,22 @@ class DeskFlowHost {
     if (!session.videoSender) {
       const track = session.stream.getVideoTracks()[0];
       if (track) {
-        track.contentHint = 'text';
+        track.contentHint = session.quality === 'auto' ? 'motion' : 'text';
         const videoTransceiver = session.pc
           .getTransceivers()
           .find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video');
         if (videoTransceiver) {
           videoTransceiver.direction = 'sendonly';
-          await videoTransceiver.sender.replaceTrack(track);
+          session.videoSender = videoTransceiver.sender;
+          await this.setSessionVideoTrack(session);
           if (typeof videoTransceiver.sender.setStreams === 'function') {
             videoTransceiver.sender.setStreams(session.stream);
           }
           session.videoSender = videoTransceiver.sender;
         } else {
-          session.videoSender = session.pc.addTrack(track, session.stream);
+          const output = session.nativeActive ? session.nativeStream : session.stream;
+          session.videoSender = session.pc.addTrack(output.getVideoTracks()[0], output);
         }
-        this.applyBitrate(session, session.quality);
       }
     }
 
@@ -403,6 +543,7 @@ class DeskFlowHost {
     }
     const answer = await session.pc.createAnswer();
     await session.pc.setLocalDescription(answer);
+    await this.applyBitrate(session, session.quality);
 
     this.sendSignal({
       type: 'webrtc-answer',
@@ -419,20 +560,26 @@ class DeskFlowHost {
   async applyBitrate(session, quality) {
     if (!session.videoSender) return;
     const { maxBitrate, maxFrameRate } = this.getQualityConstraints(quality);
-    try {
-      const params = session.videoSender.getParameters();
-      if (!params.encodings || params.encodings.length === 0) {
-        params.encodings = [{}];
+    const update = (session.bitrateUpdate || Promise.resolve()).then(async () => {
+      try {
+        const sender = session.videoSender;
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          console.warn('[Host] Video sender not negotiated yet; deferring quality settings');
+          return;
+        }
+        params.degradationPreference = quality === 'auto' ? 'maintain-framerate' : 'maintain-resolution';
+        params.encodings[0].maxBitrate = maxBitrate;
+        params.encodings[0].maxFramerate = maxFrameRate;
+        params.encodings[0].priority = 'high';
+        params.encodings[0].networkPriority = 'high';
+        await sender.setParameters(params);
+      } catch (err) {
+        console.warn('[Host] Could not apply video sender parameters:', err);
       }
-      params.degradationPreference = 'maintain-resolution';
-      params.encodings[0].maxBitrate = maxBitrate;
-      params.encodings[0].maxFramerate = maxFrameRate;
-      params.encodings[0].priority = 'high';
-      params.encodings[0].networkPriority = 'high';
-      await session.videoSender.setParameters(params);
-    } catch {
-      // ignore on platforms that restrict setParameters
-    }
+    });
+    session.bitrateUpdate = update;
+    await update;
   }
 
   sendControlToViewer(session, payload) {
@@ -464,7 +611,12 @@ class DeskFlowHost {
       case 'up':
       case 'wheel':
       case 'key':
-        if (session.allowInput) {
+        if (session.allowInput && !session.nativeFailed && (!this.nativeSecure || session.nativeActive)) {
+          if (Number.isSafeInteger(msg.seq)) {
+            const last = session.lastPointerSequence || 0;
+            if (msg.t === 'move' && msg.seq <= last) return;
+            session.lastPointerSequence = Math.max(last, msg.seq);
+          }
           window.deskflow.dispatchInput({
             ...msg,
             displayId: session.activeDisplayId,
@@ -486,6 +638,16 @@ class DeskFlowHost {
 
       case 'ping':
         this.sendControlToViewer(session, { t: 'pong', ts: msg.ts });
+        if (this.nativeStatus.state !== 'idle') {
+          this.sendControlToViewer(session, { ...this.nativeStatus, t: 'native-status' });
+        }
+        if (session.nativeActive && !session.nativeFailed) {
+          this.sendControlToViewer(session, { t: 'native-desktop', active: true });
+        }
+        break;
+
+      case 'video-keyframe':
+        if (session.wc444) session.wc444.needsKeyframe = true;
         break;
 
       case 'minimize-host':
@@ -493,24 +655,24 @@ class DeskFlowHost {
         break;
 
       case 'switch-display': {
+        if (session.nativeActive) {
+          this.sendControlToViewer(session, {
+            t: 'native-status',
+            state: session.nativeFailed ? 'failed' : 'notice',
+            message: session.nativeFailed ? this.nativeStatus.message
+              : 'Return to the normal Windows desktop before switching monitors.',
+          });
+          return;
+        }
         const target = session.displays.find((d) => String(d.id) === String(msg.displayId));
         if (!target || !target.sourceId) return;
         try {
           const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
           const newTrack = newStream.getVideoTracks()[0];
           if (newTrack) {
-            newTrack.contentHint = 'text';
-            if (session.videoSender) {
-              await session.videoSender.replaceTrack(newTrack);
-            }
-            if (session.stream) {
-              for (const t of session.stream.getTracks()) t.stop();
-            }
-            session.stream = newStream;
+            newTrack.contentHint = session.quality === 'auto' ? 'motion' : 'text';
+            if (!await this.replaceCaptureStream(session, newStream)) return;
             session.activeDisplayId = target.id;
-            if (session.relayVideoEl) {
-              session.relayVideoEl.srcObject = newStream;
-            }
             if (session.quality === 'rgb444') {
               this.startWebCodecs444(session);
             }
@@ -523,6 +685,12 @@ class DeskFlowHost {
 
       case 'set-quality': {
         session.quality = msg.quality || 'auto';
+        if (session.nativeActive) {
+          this.sendControlToViewer(session, session.nativeFailed
+            ? { ...this.nativeStatus, t: 'native-status' }
+            : { t: 'native-desktop', active: true });
+          return;
+        }
         if (session.quality === 'rgb444') {
           this.startWebCodecs444(session);
         } else {
@@ -534,22 +702,15 @@ class DeskFlowHost {
           try {
             const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
             const newTrack = newStream.getVideoTracks()[0];
-            if (newTrack && session.videoSender) {
-              newTrack.contentHint = 'text';
-              await session.videoSender.replaceTrack(newTrack);
-              if (session.stream) {
-                for (const t of session.stream.getTracks()) t.stop();
-              }
-              session.stream = newStream;
-              if (session.relayVideoEl) {
-                session.relayVideoEl.srcObject = newStream;
-              }
+            if (newTrack) {
+              newTrack.contentHint = session.quality === 'auto' ? 'motion' : 'text';
+              if (!await this.replaceCaptureStream(session, newStream)) return;
               if (session.quality === 'rgb444') {
                 this.startWebCodecs444(session);
               }
             }
-          } catch {
-            // ignore
+          } catch (error) {
+            console.warn('[Host] Quality capture change failed:', error);
           }
         }
         break;
@@ -567,7 +728,7 @@ class DeskFlowHost {
     video.playsInline = true;
     video.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;';
     document.body.appendChild(video);
-    video.srcObject = session.stream;
+    video.srcObject = session.nativeActive ? session.nativeStream : session.stream;
     video.play().catch(() => {});
 
     const canvas = document.createElement('canvas');
@@ -599,6 +760,7 @@ class DeskFlowHost {
 
   async startWebCodecs444(session) {
     this.stopWebCodecs444(session);
+    if (session.nativeActive || session.closed) return;
     if (
       !session.stream ||
       !session.video444Channel ||
@@ -610,6 +772,21 @@ class DeskFlowHost {
     const track = session.stream.getVideoTracks()[0];
     if (!track) return;
 
+    const abortCtrl = new AbortController();
+    const state = {
+      abortCtrl, encoder: null, activeW: 0, activeH: 0, frameIdx: 0, needsKeyframe: true,
+    };
+    session.wc444 = state;
+    // Stop encoding new frames above this backlog (~100 ms at target bitrate)
+    // so latency stays bounded without discarding already-encoded frames.
+    const encodeBudget = 256 * 1024;
+    // Already-encoded DELTAS are only dropped past this hard cap; KEYFRAMES
+    // are always sent because they are the recovery mechanism — dropping them
+    // is what freezes the stream permanently.
+    const deltaDropBudget = 1024 * 1024;
+    // Software VP9 4:4:4 cannot sustain high bitrates at 60 FPS in real time;
+    // scale with the captured area and trade frame rate for sharpness.
+    const bitrateFor = (w, h) => Math.min(20_000_000, Math.max(4_000_000, w * h * 8));
     const settings = track.getSettings ? track.getSettings() : {};
     const initW = settings.width || 1920;
     const initH = settings.height || 1080;
@@ -621,8 +798,8 @@ class DeskFlowHost {
         codec,
         width: initW,
         height: initH,
-        bitrate: 40_000_000,
-        framerate: 60,
+        bitrate: bitrateFor(initW, initH),
+        framerate: 30,
         latencyMode: 'realtime',
       });
       if (!sup444.supported) {
@@ -634,26 +811,29 @@ class DeskFlowHost {
       codecFlag = 0;
     }
 
-    const abortCtrl = new AbortController();
-    session.wc444 = { abortCtrl, encoder: null, activeW: 0, activeH: 0, frameIdx: 0 };
+    if (abortCtrl.signal.aborted) return;
 
     const ensureEncoder = (w, h) => {
-      if (!session.wc444 || abortCtrl.signal.aborted) return null;
-      if (session.wc444.encoder && session.wc444.activeW === w && session.wc444.activeH === h) {
-        return session.wc444.encoder;
+      if (session.wc444 !== state || abortCtrl.signal.aborted) return null;
+      if (state.encoder?.state === 'configured' && state.activeW === w && state.activeH === h) {
+        return state.encoder;
       }
-      if (session.wc444.encoder) {
-        try {
-          session.wc444.encoder.close();
-        } catch {
-          // ignore
-        }
+      if (state.encoder && state.encoder.state !== 'closed') {
+        state.encoder.close();
       }
+      state.needsKeyframe = true;
       const enc = new VideoEncoder({
         output: (chunk) => {
+          if (abortCtrl.signal.aborted) return;
           const ch = session.video444Channel;
           if (!ch || ch.readyState !== 'open') return;
-          if (chunk.type !== 'key' && ch.bufferedAmount > 2_000_000) return;
+          if (chunk.type !== 'key') {
+            if (state.needsKeyframe) return;
+            if (ch.bufferedAmount > deltaDropBudget) {
+              state.needsKeyframe = true;
+              return;
+            }
+          }
 
           const headerLen = 17;
           const out = new Uint8Array(headerLen + chunk.byteLength);
@@ -667,31 +847,36 @@ class DeskFlowHost {
           chunk.copyTo(out.subarray(headerLen));
           try {
             ch.send(out.buffer);
-          } catch {
-            // ignore
+            if (chunk.type === 'key') state.needsKeyframe = false;
+          } catch (err) {
+            state.needsKeyframe = true;
+            console.warn('[Host] True Color frame send failed:', err);
           }
         },
-        error: () => {},
+        error: (err) => {
+          state.needsKeyframe = true;
+          console.warn('[Host] True Color encoder failed:', err);
+        },
       });
       enc.configure({
         codec,
         width: w,
         height: h,
-        bitrate: 40_000_000,
-        framerate: 60,
+        bitrate: bitrateFor(w, h),
+        framerate: 30,
         latencyMode: 'realtime',
       });
-      session.wc444.encoder = enc;
-      session.wc444.activeW = w;
-      session.wc444.activeH = h;
-      session.wc444.frameIdx = 0;
+      state.encoder = enc;
+      state.activeW = w;
+      state.activeH = h;
+      state.frameIdx = 0;
       return enc;
     };
 
     try {
       const processor = new MediaStreamTrackProcessor({ track });
       const reader = processor.readable.getReader();
-      session.wc444.reader = reader;
+      state.reader = reader;
 
       (async () => {
         try {
@@ -702,19 +887,25 @@ class DeskFlowHost {
               frame.close();
               break;
             }
-            const enc = ensureEncoder(frame.codedWidth || frame.displayWidth, frame.codedHeight || frame.displayHeight);
-            if (enc && enc.encodeQueueSize < 3) {
-              const isKey = session.wc444.frameIdx % 120 === 0;
-              session.wc444.frameIdx += 1;
-              enc.encode(frame, { keyFrame: isKey });
+            try {
+              const ch = session.video444Channel;
+              if (!ch || ch.readyState !== 'open' || ch.bufferedAmount > encodeBudget) continue;
+              const enc = ensureEncoder(frame.codedWidth || frame.displayWidth, frame.codedHeight || frame.displayHeight);
+              if (enc && enc.encodeQueueSize < 2) {
+                const isKey = state.needsKeyframe || state.frameIdx % 120 === 0;
+                state.frameIdx += 1;
+                enc.encode(frame, { keyFrame: isKey });
+              }
+            } finally {
+              frame.close();
             }
-            frame.close();
           }
-        } catch {
-          // stream ended
+        } catch (err) {
+          if (!abortCtrl.signal.aborted) console.warn('[Host] True Color capture failed:', err);
         }
       })();
-    } catch {
+    } catch (err) {
+      console.warn('[Host] True Color capture setup failed:', err);
       this.stopWebCodecs444(session);
     }
   }
@@ -756,6 +947,10 @@ class DeskFlowHost {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
+    session.closed = true;
+    if (window.deskflow.platform === 'win32' && window.deskflow.stopNativeDesktop) {
+      window.deskflow.stopNativeDesktop(sessionId);
+    }
     this.stopWebCodecs444(session);
     this.stopRelayLoop(session);
 
@@ -769,6 +964,10 @@ class DeskFlowHost {
     if (session.stream) {
       for (const t of session.stream.getTracks()) t.stop();
     }
+    if (session.nativeStream) {
+      for (const track of session.nativeStream.getTracks()) track.stop();
+    }
+    session.nativeCanvas = null;
     window.deskflow.releaseAllInputs();
 
     if (this.sessions.size === 0) {
@@ -778,6 +977,12 @@ class DeskFlowHost {
         this.unsubClipboard();
         this.unsubClipboard = null;
       }
+      if (this.unsubNativeDesktop) {
+        this.unsubNativeDesktop();
+        this.unsubNativeDesktop = null;
+      }
+      this.nativeSecure = false;
+      this.nativeGeneration++;
     }
     this.onHostStateChange(this.getActiveSummary());
   }

@@ -100,7 +100,7 @@
           </div>
 
           <div id="win-admin-box" class="unattended-actions" hidden>
-            <span class="hint">Control elevated / Admin windows</span>
+            <span class="hint">Control elevated apps (protected UAC prompts still require local approval)</span>
             <button type="button" id="btn-relaunch-admin" class="btn-secondary btn-compact">Restart as Admin</button>
           </div>
 
@@ -180,7 +180,8 @@
 
     <!-- Active Remote Viewer Session View -->
     <main id="session-view" class="session-view" hidden>
-      <div id="fullscreen-hover-zone" class="fullscreen-hover-zone" aria-hidden="true"></div>
+      <p id="session-native-status" class="session-native-status" role="status" hidden></p>
+      <button type="button" id="fullscreen-hover-zone" class="fullscreen-hover-zone" aria-label="Show session controls" title="Pause at the bottom edge, then rest on the bar to use controls" tabindex="-1"></button>
       <div class="session-toolbar" role="toolbar" aria-label="Remote session controls">
         <div class="toolbar-group">
           <span id="session-peer-label" class="toolbar-title">Remote PC</span>
@@ -199,7 +200,7 @@
           <label class="toolbar-select-wrap">
             <span class="sr-only">Stream quality</span>
             <select id="select-quality" class="toolbar-select" aria-label="Stream quality">
-              <option value="auto" selected>Auto (Sharp 60 FPS)</option>
+              <option value="auto" selected>Auto (Adaptive 60 FPS)</option>
               <option value="ultra">Ultra 60 FPS (Sharp)</option>
               <option value="max120">Max 120 FPS (Sharp)</option>
               <option value="rgb444">True Color 4:4:4 (Sharpest)</option>
@@ -219,11 +220,11 @@
           </label>
 
           <button type="button" id="btn-view-only" class="btn-toolbar" aria-pressed="false" title="Lock mouse and keyboard sending">Control On</button>
-          <button type="button" id="btn-cursor-mode" class="btn-toolbar" title="Switch between single remote cursor and local 0ms cursor">Cursor: Remote</button>
+          <button type="button" id="btn-cursor-mode" class="btn-toolbar" title="Remote shows one captured cursor; Instant adds a local cursor">Cursor: Remote</button>
           <button type="button" id="btn-clipboard-toggle" class="btn-toolbar" aria-pressed="true" title="Toggle bidirectional clipboard sync">Clipboard</button>
           <button type="button" id="btn-minimize-host" class="btn-toolbar" title="Minimize DeskFlow window on remote computer">Min Host</button>
           <button type="button" id="btn-release-keys" class="btn-toolbar" title="Release any stuck modifier keys">Unstick Keys</button>
-          <button type="button" id="btn-fullscreen" class="btn-toolbar" title="Toggle fullscreen (hover top edge to show bar)">Fullscreen</button>
+          <button type="button" id="btn-fullscreen" class="btn-toolbar" title="Toggle fullscreen (hover bottom-center handle to show controls)">Fullscreen</button>
           <button type="button" id="btn-disconnect-session" class="btn-danger btn-compact">Disconnect</button>
         </div>
       </div>
@@ -366,6 +367,7 @@
     </form>
   </dialog>
 
+  <script src="fullscreen-toolbar.js"></script>
   <script src="webrtc-host.js"></script>
   <script src="webrtc-viewer.js"></script>
   <script src="app.js"></script>

@@ -1,21 +1,24 @@
 {
   "name": "deskflow-desktop",
-  "version": "1.0.10",
+  "version": "1.0.14",
   "author": {
     "name": "pratik2542",
     "email": "pratikmak2542@gmail.com"
   },
   "homepage": "https://github.com/pratik2542/DeskFlow",
   "private": true,
+  "license": "MIT",
   "description": "DeskFlow cross-platform remote desktop host & viewer",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
     "build:native": "node scripts/build-native.js",
+    "build:windows-service": "powershell -NoProfile -File native/windows/build.ps1",
+    "test:windows-service": "dotnet run --project native/windows/tests/NativeHost.Tests.csproj --configuration Release",
     "sync:pwa": "node scripts/sync-pwa.js",
     "prepack": "npm run build:native && npm run sync:pwa",
     "dist:mac": "npm run prepack && electron-builder --mac --publish never",
-    "dist:win": "npm run prepack && electron-builder --win --publish never",
+    "dist:win": "node scripts/build-windows-installer.js",
     "dist:linux": "npm run sync:pwa && electron-builder --linux --publish never",
     "test": "node --test test/*.test.js"
   },
@@ -24,13 +27,16 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@actions/artifact": "^6.3.1",
     "electron": "^35.1.5",
     "electron-builder": "^26.0.12"
   },
   "build": {
     "appId": "com.deskflow.remote",
     "productName": "DeskFlow",
+    "copyright": "Copyright (c) 2026 prtk",
     "afterPack": "scripts/after-pack.js",
+    "beforePack": "scripts/check-windows-release.js",
     "directories": {
       "output": "dist"
     },
@@ -41,6 +47,10 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      },
       {
         "from": "native/bin",
         "to": "native/bin",
@@ -71,12 +81,34 @@
     "win": {
       "icon": "assets/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
+      ],
+      "requestedExecutionLevel": "requireAdministrator",
+      "forceCodeSigning": true,
+      "signtoolOptions": {
+        "sign": "scripts/sign-windows.js",
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
+      },
+      "extraResources": [
+        {
+          "from": "native/windows/publish",
+          "to": "windows-native",
+          "filter": [
+            "**/*",
+            "!**/*.pdb",
+            "!**/bridge.key"
+          ]
+        }
       ]
     },
     "nsis": {
-      "include": "build/installer.nsh"
+      "include": "build/installer.nsh",
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": false,
+      "runAfterFinish": true
     },
     "linux": {
       "icon": "assets/icon.png",

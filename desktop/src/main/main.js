@@ -15,6 +15,8 @@ const {
   nativeImage,
   clipboard,
   session,
+  utilityProcess,
+  MessageChannelMain,
 } = require('electron');
 
 const { ConfigStore } = require('./config');
@@ -34,6 +36,7 @@ let mainWindow = null;
 let tray = null;
 let configStore = null;
 let inputDriver = null;
+let windowsInputProcess = null;
 let clipboardSync = null;
 let lanBridge = null;
 let powerSaveId = null;
@@ -44,6 +47,11 @@ let cachedDisplays = [];
 let activeDisplayBounds = null;
 let pendingCaptureSourceId = null;
 
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+}
+
 function refreshDisplaysCache() {
   const displays = screen.getAllDisplays();
   const primary = screen.getPrimaryDisplay();
@@ -53,6 +61,7 @@ function refreshDisplaysCache() {
     label: d.label || `Display ${idx + 1}`,
     isPrimary: d.id === primary.id,
     bounds: d.bounds,
+    inputBounds: process.platform === 'win32' ? screen.dipToScreenRect(null, d.bounds) : d.bounds,
     scaleFactor: d.scaleFactor || 1,
     size: d.size,
   }));
@@ -60,7 +69,14 @@ function refreshDisplaysCache() {
     const p = cachedDisplays.find((d) => d.isPrimary) || cachedDisplays[0];
     activeDisplayBounds = p.bounds;
   }
+  if (windowsInputProcess) {
+    windowsInputProcess.postMessage({ type: 'displays', displays: getInputDisplays() });
+  }
   return cachedDisplays;
+}
+
+function getInputDisplays() {
+  return cachedDisplays.map((d) => ({ id: d.id, isPrimary: d.isPrimary, bounds: d.inputBounds }));
 }
 
 function createTrayIcon() {
@@ -300,7 +316,20 @@ function registerIpc() {
     return { active: powerSaveId !== null };
   });
 
-  // High-frequency input dispatch
+  ipcMain.on('input:connect', (ev) => {
+    if (process.platform !== 'win32') return;
+    if (ev.sender !== mainWindow?.webContents || ev.senderFrame !== ev.sender.mainFrame) return;
+    if (!windowsInputProcess) {
+      console.error('[InputDriver] Windows input process unavailable');
+      ev.sender.send('input:error', 'Windows input process unavailable. Restart DeskFlow.');
+      return;
+    }
+    const { port1, port2 } = new MessageChannelMain();
+    windowsInputProcess.postMessage({ type: 'connect', displays: getInputDisplays() }, [port1]);
+    ev.sender.postMessage('input:port', null, [port2]);
+  });
+
+  // Windows uses a direct renderer-to-utility port, not this UI-thread route.
   ipcMain.on('input:dispatch', (_ev, cmd) => {
     if (!cmd || !inputDriver) return;
 
@@ -316,11 +345,7 @@ function registerIpc() {
     };
 
     const toHostPoint = (nx, ny) => {
-      const dipPt = mapNormalizedPointToDisplay(nx, ny, bounds);
-      if (process.platform === 'win32' && typeof screen.dipToScreenPoint === 'function') {
-        return screen.dipToScreenPoint(dipPt);
-      }
-      return dipPt;
+      return mapNormalizedPointToDisplay(nx, ny, bounds);
     };
 
     switch (cmd.t) {
@@ -392,23 +417,42 @@ function registerIpc() {
   });
 
   ipcMain.handle('system:relaunch-admin', async () => {
-    if (process.platform !== 'win32') return false;
+    if (process.platform !== 'win32') return { ok: false, error: 'Windows only' };
     const { spawn } = require('child_process');
     const exePath = process.execPath;
     const args = process.defaultApp ? [path.resolve(__dirname, '..', '..')] : [];
-    const argList = args.length > 0 ? `-ArgumentList '${args[0].replace(/'/g, "''")}'` : '';
-    const cmd = `Start-Process -FilePath '${exePath.replace(/'/g, "''")}' ${argList} -Verb RunAs`;
+    const argList = args.length > 0 ? ` -ArgumentList '${args[0].replace(/'/g, "''")}'` : '';
+    const cmd = `Start-Process -FilePath '${exePath.replace(/'/g, "''")}'${argList} -Verb RunAs`;
     const psExe = process.env.SystemRoot
       ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       : 'powershell.exe';
-    spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    }).unref();
-    isQuitting = true;
-    setTimeout(() => app.quit(), 400);
-    return true;
+
+    // Free the LAN port and the single-instance lock BEFORE elevating so the
+    // elevated instance can take over cleanly. Start-Process -Verb RunAs exits
+    // non-zero when the user declines the UAC prompt, so the handoff only
+    // happens after a confirmed launch.
+    if (lanBridge) lanBridge.stop();
+    app.releaseSingleInstanceLock();
+
+    const exitCode = await new Promise((resolve) => {
+      const ps = spawn(psExe, ['-NoProfile', '-NonInteractive', '-Command', cmd], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      ps.on('error', () => resolve(-1));
+      ps.on('exit', (code) => resolve(code ?? -1));
+    });
+
+    if (exitCode === 0) {
+      isQuitting = true;
+      app.quit();
+      return { ok: true };
+    }
+
+    // Elevation declined or failed: restore this instance's lock and server.
+    app.requestSingleInstanceLock();
+    if (lanBridge) lanBridge.start();
+    return { ok: false, error: 'Administrator elevation was declined.' };
   });
 }
 
@@ -426,8 +470,24 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     configStore = new ConfigStore(app.getPath('userData'));
-    inputDriver = new InputDriver();
-    inputDriver.start();
+    if (process.platform === 'win32') {
+      const helper = utilityProcess.fork(path.join(__dirname, 'windows-input-process.js'), [], {
+        serviceName: 'DeskFlow Input',
+      });
+      windowsInputProcess = helper;
+      helper.on('exit', (code) => {
+        if (!isQuitting) {
+          console.error(`[InputDriver] Windows input process exited unexpectedly (${code})`);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('input:error', 'Windows input process stopped. Restart DeskFlow.');
+          }
+        }
+        if (windowsInputProcess === helper) windowsInputProcess = null;
+      });
+    } else {
+      inputDriver = new InputDriver();
+      inputDriver.start();
+    }
     refreshDisplaysCache();
 
     clipboardSync = new ClipboardSync((text) => {
@@ -471,11 +531,25 @@ if (!gotLock) {
     screen.on('display-metrics-changed', refreshDisplaysCache);
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (ev) => {
     isQuitting = true;
     if (clipboardSync) clipboardSync.stop();
     if (lanBridge) lanBridge.stop();
     if (inputDriver) inputDriver.stop();
+    if (windowsInputProcess) {
+      ev.preventDefault();
+      const helper = windowsInputProcess;
+      windowsInputProcess = null;
+      const timeout = setTimeout(() => {
+        console.error('[InputDriver] Input process did not stop in time; terminating it');
+        helper.kill();
+      }, 2000);
+      helper.once('exit', () => {
+        clearTimeout(timeout);
+        app.quit();
+      });
+      helper.postMessage({ type: 'stop' });
+    }
     if (powerSaveId !== null && powerSaveBlocker.isStarted(powerSaveId)) {
       powerSaveBlocker.stop(powerSaveId);
     }

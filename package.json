@@ -2,6 +2,7 @@
   "name": "deskflow",
   "version": "1.0.10",
   "private": true,
+  "license": "MIT",
   "description": "DeskFlow — Unlimited, zero-timeout personal remote desktop (AnyDesk alternative)",
   "scripts": {
     "start:server": "node server/index.js",

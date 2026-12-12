@@ -4,3 +4,7 @@ desktop/native/bin/
 desktop/assets/pwa/
 .DS_Store
 *.log
+*.pfx
+*.p12
+bridge.key
+.signpath-action/

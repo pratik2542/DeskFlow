@@ -2,6 +2,7 @@
   "name": "deskflow-server",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "DeskFlow lightweight WebRTC signaling, keepalive, and relay server",
   "main": "index.js",
   "scripts": {

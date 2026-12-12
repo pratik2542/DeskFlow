@@ -31,6 +31,8 @@ class DeskFlowViewer {
     this.wcDecoderCfg = null;
     this.wcNeedsKeyframe = true;
     this.webCodecsActive = false;
+    this.nativeDesktopActive = false;
+    this.selectedQuality = 'auto';
     this.viewOnly = false;
     this.cursorMode = 'remote';
     this.clipboardEnabled = true;
@@ -47,7 +49,9 @@ class DeskFlowViewer {
     this.lastRttMs = null;
     this.lastMoveSentAt = 0;
     this.pendingMove = null;
-    this.moveRaf = null;
+    this.moveFlushTimer = null;
+    this.pointerButtons = new Set();
+    this.inputSequence = 0;
 
     this.bindStageEvents();
   }
@@ -347,18 +351,13 @@ class DeskFlowViewer {
           const scoreCodec = (c) => {
             const m = (c.mimeType || '').toLowerCase();
             const fmtp = (c.sdpFmtpLine || '').toLowerCase();
-            if (m === 'video/vp9') {
-              if (fmtp.includes('profile-id=2')) return 100;
-              if (fmtp.includes('profile-id=0')) return 95;
-              return 90;
-            }
-            if (m === 'video/av1') return 85;
             if (m === 'video/h264') {
-              if (fmtp.includes('profile-level-id=64')) return 80;
-              if (fmtp.includes('profile-level-id=42e0')) return 75;
-              return 70;
+              if (fmtp.includes('profile-level-id=42e0')) return 100;
+              return 95;
             }
-            if (m === 'video/vp8') return 40;
+            if (m === 'video/vp8') return 90;
+            if (m === 'video/vp9') return 80;
+            if (m === 'video/av1') return 70;
             return 10;
           };
           const sorted = [...caps.codecs].sort((a, b) => scoreCodec(b) - scoreCodec(a));
@@ -461,38 +460,15 @@ class DeskFlowViewer {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
-    const boostedSdp = this.boostVideoBitrateSdp(pc.localDescription.sdp);
-
     this.sendSessionSignal({
       type: 'webrtc-offer',
       targetId: this.session.targetSpec.deviceId || 'lan-host',
       sessionId: this.session.sessionId,
       sdp: {
         type: pc.localDescription.type,
-        sdp: boostedSdp,
+        sdp: pc.localDescription.sdp,
       },
     });
-  }
-
-  boostVideoBitrateSdp(sdp) {
-    if (!sdp) return sdp;
-    const lines = sdp.split('\r\n');
-    const out = [];
-    let inVideo = false;
-    for (let i = 0; i < lines.length; i++) {
-      let line = lines[i];
-      if (line.startsWith('m=video ')) inVideo = true;
-      else if (line.startsWith('m=')) inVideo = false;
-
-      if (inVideo && line.startsWith('a=fmtp:') && !line.includes('apt=')) {
-        line += ';x-google-min-bitrate=6000;x-google-start-bitrate=15000;x-google-max-bitrate=45000';
-      }
-      out.push(line);
-      if (inVideo && line.startsWith('c=IN ')) {
-        out.push('b=AS:45000');
-      }
-    }
-    return out.join('\r\n');
   }
 
   async triggerIceRestart() {
@@ -582,7 +558,24 @@ class DeskFlowViewer {
 
   handleIncomingControl(msg) {
     if (!msg || !msg.t) return;
-    if (msg.t === 'pong' && typeof msg.ts === 'number') {
+    if (msg.t === 'native-desktop') {
+      const active = msg.active === true;
+      if (active !== this.nativeDesktopActive) {
+        this.nativeDesktopActive = active;
+        this.updateVideoPresentation();
+      }
+      this.onStatusUpdate({
+        phase: 'native-status',
+        message: active ? 'Protected Windows desktop — native capture (up to 10 FPS)' : '',
+      });
+    } else if (msg.t === 'native-status') {
+      if (!this.nativeDesktopActive || ['failed', 'unavailable', 'notice'].includes(msg.state)) {
+        this.onStatusUpdate({
+          phase: 'native-status',
+          message: msg.message || (msg.state === 'connecting' ? 'Connecting Windows native service...' : ''),
+        });
+      }
+    } else if (msg.t === 'pong' && typeof msg.ts === 'number') {
       this.lastRttMs = Math.max(1, Math.round(performance.now() - msg.ts));
     } else if (msg.t === 'clipboard' && this.clipboardEnabled && typeof msg.text === 'string') {
       window.deskflow.writeClipboard(msg.text);
@@ -591,6 +584,11 @@ class DeskFlowViewer {
 
   sendControl(payload) {
     if (!this.session) return;
+    if (payload.t === 'down' || payload.t === 'up') {
+      payload = { ...payload, seq: ++this.inputSequence };
+    } else if (payload.t === 'release_all') {
+      this.pointerButtons.clear();
+    }
     if (this.relayMode) {
       this.sendSessionSignal({
         type: 'relay-control',
@@ -611,8 +609,14 @@ class DeskFlowViewer {
 
   sendPointerMove(nx, ny) {
     if (this.viewOnly || !this.session) return;
-    const payload = { t: 'move', nx, ny };
+    const payload = { t: 'move', nx, ny, seq: ++this.inputSequence };
+    if (this.pointerButtons.size > 0) {
+      if (this.controlChannel && this.controlChannel.bufferedAmount > 1024) return;
+      this.sendControl(payload);
+      return;
+    }
     if (!this.relayMode && this.pointerChannel && this.pointerChannel.readyState === 'open') {
+      if (this.pointerChannel.bufferedAmount > 1024) return;
       try {
         this.pointerChannel.send(JSON.stringify(payload));
         return;
@@ -668,7 +672,6 @@ class DeskFlowViewer {
   bindStageEvents() {
     const stage = this.stageEl;
     let activeMouseButton = null;
-    let moveFlushTimer = null;
 
     stage.addEventListener('pointermove', (ev) => {
       if (this.viewOnly || !this.session) return;
@@ -678,12 +681,12 @@ class DeskFlowViewer {
       if (now - this.lastMoveSentAt >= 6) {
         this.lastMoveSentAt = now;
         this.pendingMove = null;
-        clearTimeout(moveFlushTimer);
+        clearTimeout(this.moveFlushTimer);
         this.sendPointerMove(pt.nx, pt.ny);
       } else {
         this.pendingMove = pt;
-        clearTimeout(moveFlushTimer);
-        moveFlushTimer = setTimeout(() => {
+        clearTimeout(this.moveFlushTimer);
+        this.moveFlushTimer = setTimeout(() => {
           if (this.pendingMove && !this.viewOnly && this.session) {
             this.lastMoveSentAt = performance.now();
             this.sendPointerMove(this.pendingMove.nx, this.pendingMove.ny);
@@ -700,6 +703,9 @@ class DeskFlowViewer {
       const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
       if (!pt) return;
       activeMouseButton = ev.button;
+      this.pointerButtons.add(ev.button);
+      this.pendingMove = null;
+      clearTimeout(this.moveFlushTimer);
       try {
         stage.setPointerCapture(ev.pointerId);
       } catch {
@@ -723,6 +729,9 @@ class DeskFlowViewer {
       const pt = this.getNormalizedCoords(ev.clientX, ev.clientY);
       const btn = activeMouseButton !== null ? activeMouseButton : ev.button;
       activeMouseButton = null;
+      this.pointerButtons.delete(btn);
+      this.pendingMove = null;
+      clearTimeout(this.moveFlushTimer);
       if (pt) {
         this.sendControl({ t: 'up', nx: pt.nx, ny: pt.ny, btn });
       } else {
@@ -805,7 +814,13 @@ class DeskFlowViewer {
   }
 
   setQuality(quality) {
-    if (quality === 'rgb444' && typeof VideoDecoder !== 'undefined') {
+    this.selectedQuality = quality;
+    this.updateVideoPresentation();
+    this.sendControl({ t: 'set-quality', quality });
+  }
+
+  updateVideoPresentation() {
+    if (!this.nativeDesktopActive && this.selectedQuality === 'rgb444' && typeof VideoDecoder !== 'undefined') {
       this.webCodecsActive = true;
       this.wcNeedsKeyframe = true;
       this.videoEl.hidden = true;
@@ -817,7 +832,6 @@ class DeskFlowViewer {
         this.canvasEl.hidden = true;
       }
     }
-    this.sendControl({ t: 'set-quality', quality });
   }
 
   handleWebCodecsChunk(buf) {
@@ -832,6 +846,9 @@ class DeskFlowViewer {
     const ts = view.getFloat64(9, true);
     const codec = is444 ? 'vp09.01.41.08' : 'vp09.00.41.08';
 
+    if (this.videoDecoder && this.videoDecoder.decodeQueueSize > 2) {
+      this.requestWebCodecsKeyframe();
+    }
     if (this.wcNeedsKeyframe && !isKey) return;
     if (isKey) this.wcNeedsKeyframe = false;
 
@@ -857,9 +874,7 @@ class DeskFlowViewer {
           ctx.drawImage(frame, 0, 0, cw, ch);
           frame.close();
         },
-        error: () => {
-          this.wcNeedsKeyframe = true;
-        },
+        error: (err) => this.requestWebCodecsKeyframe(err),
       });
       this.videoDecoder.configure({
         codec,
@@ -877,9 +892,18 @@ class DeskFlowViewer {
           data: bytes.subarray(17),
         })
       );
-    } catch {
-      this.wcNeedsKeyframe = true;
+    } catch (err) {
+      this.requestWebCodecsKeyframe(err);
     }
+  }
+
+  requestWebCodecsKeyframe(error) {
+    if (error) console.warn('[Viewer] True Color decoding failed:', error);
+    if (this.videoDecoder && this.videoDecoder.state !== 'closed') this.videoDecoder.close();
+    this.videoDecoder = null;
+    this.wcDecoderCfg = null;
+    this.wcNeedsKeyframe = true;
+    this.sendControl({ t: 'video-keyframe' });
   }
 
   stopWebCodecsDecoder() {
@@ -963,7 +987,12 @@ class DeskFlowViewer {
     clearTimeout(this.iceFallbackTimer);
     clearTimeout(this.reconnectTimer);
     this.pendingIceCandidates = [];
-    if (this.moveRaf) cancelAnimationFrame(this.moveRaf);
+    clearTimeout(this.moveFlushTimer);
+    this.moveFlushTimer = null;
+    this.pendingMove = null;
+    this.lastMoveSentAt = 0;
+    this.pointerButtons.clear();
+    this.inputSequence = 0;
 
     if (this.unsubClipboard) {
       this.unsubClipboard();
@@ -980,6 +1009,8 @@ class DeskFlowViewer {
       this.pc = null;
     }
     this.stopWebCodecsDecoder();
+    this.nativeDesktopActive = false;
+    this.selectedQuality = 'auto';
     this.controlChannel = null;
     this.pointerChannel = null;
     this.video444Channel = null;

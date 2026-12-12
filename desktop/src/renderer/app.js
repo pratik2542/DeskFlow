@@ -316,6 +316,10 @@
         refreshSavedDesks();
       } else if (update.phase === 'metrics') {
         sessionMetrics.textContent = update.metricsText;
+      } else if (update.phase === 'native-status') {
+        const notice = document.getElementById('session-native-status');
+        notice.textContent = update.message;
+        notice.hidden = !update.message;
       }
     },
     onDisplaysUpdate: (displays, activeId) => {
@@ -329,6 +333,9 @@
       });
     },
     onSessionEnded: (reason) => {
+      const nativeNotice = document.getElementById('session-native-status');
+      nativeNotice.hidden = true;
+      nativeNotice.textContent = '';
       sessionView.hidden = true;
       sessionOverlay.hidden = true;
       dashboardView.hidden = false;
@@ -659,8 +666,14 @@
 
   if (window.deskflow.platform === 'win32') {
     winAdminBox.hidden = false;
-    btnRelaunchAdmin.addEventListener('click', () => {
-      window.deskflow.relaunchAsAdmin();
+    btnRelaunchAdmin.addEventListener('click', async () => {
+      btnRelaunchAdmin.disabled = true;
+      btnRelaunchAdmin.textContent = 'Waiting for Windows approval...';
+      const result = await window.deskflow.relaunchAsAdmin();
+      if (!result || result.ok !== true) {
+        btnRelaunchAdmin.disabled = false;
+        btnRelaunchAdmin.textContent = 'Restart as Admin';
+      }
     });
   }
 
@@ -683,8 +696,34 @@
     videoStage.focus({ preventScroll: true });
   });
 
+  // Fullscreen toolbar reveal: never steal the pointer from the remote
+  // desktop unless the user deliberately rests on the visible bar.
+  const sessionToolbar = sessionView.querySelector('.session-toolbar');
+  const toolbarReveal = new window.DeskFlowToolbarReveal({
+    onChange: (state) => {
+      sessionView.classList.toggle('toolbar-peek', state === 'peek');
+      sessionView.classList.toggle('toolbar-open', state === 'open');
+    },
+  });
+
+  sessionView.addEventListener('pointermove', (ev) => {
+    if (!document.fullscreenElement) return;
+    toolbarReveal.pointerMove({
+      y: ev.clientY,
+      buttons: ev.buttons,
+      viewportHeight: window.innerHeight,
+      barTop: window.innerHeight - sessionToolbar.offsetHeight,
+    });
+  });
+
+  sessionView.addEventListener('pointerdown', (ev) => {
+    if (!document.fullscreenElement) return;
+    toolbarReveal.pointerDown(sessionToolbar.contains(ev.target));
+  });
+
   document.addEventListener('fullscreenchange', () => {
     btnFullscreen.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
+    toolbarReveal.reset();
   });
 
   btnDisconnectSession.addEventListener('click', () => viewer.disconnect(true));

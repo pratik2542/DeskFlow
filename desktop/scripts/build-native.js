@@ -20,6 +20,7 @@ if (process.platform === 'darwin') {
   fs.chmodSync(out, 0o755);
   console.log(`[DeskFlow] Built native mac-input at ${out}`);
 } else {
-  // Windows uses direct in-process koffi -> user32.dll FFI (no child EXE needed)
+  // The optional Windows service is built explicitly with native/windows/build.ps1.
+  // Ordinary Windows input uses the Koffi fallback without a compiled helper.
   console.log(`[DeskFlow] No native binary compilation needed on ${process.platform}`);
 }

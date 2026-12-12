@@ -12,7 +12,7 @@ const EXTENDED_WIN_VKS = new Set([
 
 /**
  * Cross-platform low-latency input injector.
- * - Windows: Direct in-process Win32 FFI via koffi (user32.dll) for ~2us latency (with PowerShell fallback)
+ * - Windows: Win32 SendInput via koffi (with PowerShell fallback)
  * - macOS: persistent compiled Swift CoreGraphics (CGEvent) daemon
  * - Linux: persistent xdotool stdin daemon
  */
@@ -25,6 +25,7 @@ class InputDriver {
     this.pressedKeys = new Set();
     this.lastPos = { x: 0, y: 0 };
     this.pendingPermResolvers = [];
+    this.winInputBlocked = false;
   }
 
   getNativeBinaryPath(name) {
@@ -50,14 +51,23 @@ class InputDriver {
         SetProcessDpiAwarenessContext = null;
       }
 
-      const SetCursorPos = user32.func('bool __stdcall SetCursorPos(int x, int y)');
-      const mouseEvent = user32.func(
-        'void __stdcall mouse_event(uint32_t dwFlags, int dx, int dy, uint32_t dwData, uintptr_t dwExtraInfo)'
-      );
-      const keybdEvent = user32.func(
-        'void __stdcall keybd_event(uint8_t bVk, uint8_t bScan, uint32_t dwFlags, uintptr_t dwExtraInfo)'
-      );
       const MapVirtualKeyA = user32.func('uint32_t __stdcall MapVirtualKeyA(uint32_t uCode, uint32_t uMapType)');
+      const GetSystemMetrics = user32.func('int __stdcall GetSystemMetrics(int index)');
+      const MouseInput = koffi.struct('DeskFlowMouseInput', {
+        dx: 'int32_t', dy: 'int32_t', mouseData: 'uint32_t',
+        dwFlags: 'uint32_t', time: 'uint32_t', dwExtraInfo: 'uintptr_t',
+      });
+      const KeyboardInput = koffi.struct('DeskFlowKeyboardInput', {
+        wVk: 'uint16_t', wScan: 'uint16_t', dwFlags: 'uint32_t',
+        time: 'uint32_t', dwExtraInfo: 'uintptr_t',
+      });
+      const Input = koffi.struct('DeskFlowInput', {
+        type: 'uint32_t',
+        data: koffi.union({ mouse: MouseInput, keyboard: KeyboardInput }),
+      });
+      const SendInput = user32.func(
+        'uint32_t __stdcall SendInput(uint32_t count, const DeskFlowInput *inputs, int size)'
+      );
 
       let dpiOk = false;
       if (SetProcessDpiAwarenessContext) {
@@ -74,8 +84,17 @@ class InputDriver {
           // ignore
         }
       }
+      const SetThreadDpiAwarenessContext = user32.func(
+        'intptr_t __stdcall SetThreadDpiAwarenessContext(intptr_t value)'
+      );
+      if (!SetThreadDpiAwarenessContext(-4)) {
+        console.warn('[InputDriver] Could not enable per-monitor DPI awareness on the input thread');
+      }
 
-      this.winApi = { SetCursorPos, mouseEvent, keybdEvent, MapVirtualKeyA };
+      this.winApi = {
+        MapVirtualKeyA, GetSystemMetrics,
+        SendInput, inputSize: koffi.sizeof(Input),
+      };
       console.log('[InputDriver] Windows direct user32.dll FFI ready');
       return true;
     } catch (err) {
@@ -236,7 +255,7 @@ public static class DeskFlowWinInput {
     const ry = Math.round(y);
     this.lastPos = { x: rx, y: ry };
     if (this.platform === 'win32' && this.winApi) {
-      this.winApi.SetCursorPos(rx, ry);
+      this.sendWindowsMouse(0, rx, ry);
       return;
     }
     if (this.platform === 'darwin') {
@@ -258,12 +277,11 @@ public static class DeskFlowWinInput {
     else this.pressedButtons.delete(button);
 
     if (this.platform === 'win32' && this.winApi) {
-      this.winApi.SetCursorPos(rx, ry);
       let flag = 0;
       if (button === 0) flag = down ? 0x0002 : 0x0004;
       else if (button === 2) flag = down ? 0x0008 : 0x0010;
       else flag = down ? 0x0020 : 0x0040;
-      this.winApi.mouseEvent(flag, 0, 0, 0, 0);
+      this.sendWindowsMouse(flag, rx, ry);
       return;
     }
 
@@ -286,11 +304,11 @@ public static class DeskFlowWinInput {
     if (this.platform === 'win32' && this.winApi) {
       if (rdy !== 0) {
         const winDy = Math.sign(-rdy) * Math.max(60, Math.min(240, Math.abs(rdy)));
-        this.winApi.mouseEvent(0x0800, 0, 0, winDy >>> 0, 0);
+        this.sendWindowsMouse(0x0800, null, null, winDy >>> 0);
       }
       if (rdx !== 0) {
         const winDx = Math.sign(rdx) * Math.max(60, Math.min(240, Math.abs(rdx)));
-        this.winApi.mouseEvent(0x1000, 0, 0, winDx >>> 0, 0);
+        this.sendWindowsMouse(0x1000, null, null, winDx >>> 0);
       }
       return;
     }
@@ -328,7 +346,10 @@ public static class DeskFlowWinInput {
       const scan = this.winApi.MapVirtualKeyA(vk, 0) & 0xff;
       let flags = down ? 0 : 0x0002;
       if (EXTENDED_WIN_VKS.has(vk)) flags |= 0x0001;
-      this.winApi.keybdEvent(vk, scan, flags, 0);
+      this.sendWindowsInputs([{
+        type: 1,
+        data: { keyboard: { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+      }]);
       return;
     }
 
@@ -351,6 +372,40 @@ public static class DeskFlowWinInput {
     if (this.platform === 'darwin') {
       this.writeLine(JSON.stringify({ t: 'release_all' }));
     }
+  }
+
+  sendWindowsInputs(inputs) {
+    const sent = this.winApi.SendInput(inputs.length, inputs, this.winApi.inputSize);
+    if (sent !== inputs.length) {
+      if (!this.winInputBlocked) {
+        console.error('[InputDriver] Windows blocked input injection. Elevated apps require DeskFlow to run as Administrator; protected UAC desktops are not supported.');
+      }
+      this.winInputBlocked = true;
+    } else {
+      this.winInputBlocked = false;
+    }
+  }
+
+  sendWindowsMouse(flags, x, y, mouseData = 0) {
+    let dx = 0;
+    let dy = 0;
+    if (x !== null && y !== null) {
+      const left = this.winApi.GetSystemMetrics(76);
+      const top = this.winApi.GetSystemMetrics(77);
+      const width = this.winApi.GetSystemMetrics(78);
+      const height = this.winApi.GetSystemMetrics(79);
+      if (width <= 0 || height <= 0) {
+        console.error('[InputDriver] Windows returned invalid virtual desktop dimensions');
+        return;
+      }
+      dx = Math.min(65535, Math.max(0, Math.floor((x - left + 0.5) * 65536 / width)));
+      dy = Math.min(65535, Math.max(0, Math.floor((y - top + 0.5) * 65536 / height)));
+      flags |= 0x0001 | 0x8000 | 0x4000;
+    }
+    this.sendWindowsInputs([{
+      type: 0,
+      data: { mouse: { dx, dy, mouseData, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }]);
   }
 
   stop() {

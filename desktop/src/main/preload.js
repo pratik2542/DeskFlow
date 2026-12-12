@@ -2,6 +2,56 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+let inputPort = null;
+let inputError = null;
+const pendingInputs = [];
+const nativeDesktopHandlers = new Set();
+let nativeDesktopStatus = null;
+if (process.platform === 'win32') {
+  ipcRenderer.on('input:port', (event) => {
+    if (inputPort) inputPort.close();
+    inputPort = event.ports[0];
+    inputError = null;
+    inputPort.onmessage = ({ data }) => {
+      if (data.t === 'status') nativeDesktopStatus = data;
+      try {
+        for (const handler of nativeDesktopHandlers) handler(data);
+      } finally {
+        if (data.t === 'frame') inputPort.postMessage({ t: 'native:frame-ack' });
+      }
+    };
+    inputPort.onmessageerror = () => {
+      inputError = 'Windows input port failed. Restart DeskFlow.';
+      console.error('[InputDriver]', inputError);
+    };
+    inputPort.start();
+    for (const cmd of pendingInputs.splice(0)) inputPort.postMessage(cmd);
+  });
+  ipcRenderer.on('input:error', (_event, message) => {
+    inputError = message;
+    pendingInputs.length = 0;
+    console.error('[InputDriver]', message);
+  });
+  ipcRenderer.send('input:connect');
+}
+
+function dispatchInput(cmd) {
+  if (process.platform !== 'win32') {
+    ipcRenderer.send('input:dispatch', cmd);
+  } else if (inputError) {
+    throw new Error(inputError);
+  } else if (inputPort) {
+    inputPort.postMessage(cmd);
+  } else {
+    const last = pendingInputs[pendingInputs.length - 1];
+    if (cmd.t === 'move' && last?.t === 'move' && last.displayId === cmd.displayId) {
+      pendingInputs[pendingInputs.length - 1] = cmd;
+    } else {
+      pendingInputs.push(cmd);
+    }
+  }
+}
+
 contextBridge.exposeInMainWorld('deskflow', {
   platform: process.platform,
 
@@ -28,8 +78,17 @@ contextBridge.exposeInMainWorld('deskflow', {
   setSessionPowerLock: (active) => ipcRenderer.invoke('power:set-active-session', active),
 
   // Input injection (Host side)
-  dispatchInput: (cmd) => ipcRenderer.send('input:dispatch', cmd),
-  releaseAllInputs: () => ipcRenderer.send('input:release-all'),
+  dispatchInput,
+  startNativeDesktop: (sessionId) => dispatchInput({ t: 'native:start', sessionId }),
+  stopNativeDesktop: (sessionId) => dispatchInput({ t: 'native:stop', sessionId }),
+  onNativeDesktop: (handler) => {
+    nativeDesktopHandlers.add(handler);
+    if (nativeDesktopStatus) handler(nativeDesktopStatus);
+    return () => nativeDesktopHandlers.delete(handler);
+  },
+  releaseAllInputs: () => process.platform === 'win32'
+    ? dispatchInput({ t: 'release_all' })
+    : ipcRenderer.send('input:release-all'),
 
   // Clipboard sync
   startClipboardSync: () => ipcRenderer.invoke('clipboard:start'),
