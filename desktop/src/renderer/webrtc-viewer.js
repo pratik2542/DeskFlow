@@ -385,6 +385,8 @@ class DeskFlowViewer {
     };
 
     controlCh.onopen = () => {
+      this.updateVideoPresentation();
+      this.sendControl({ t: 'set-quality', quality: this.selectedQuality });
       this.startHeartbeatAndClipboard();
     };
     controlCh.onmessage = (ev) => {

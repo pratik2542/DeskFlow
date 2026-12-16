@@ -3,9 +3,11 @@
 An installable, zero-time-limit AnyDesk alternative for **macOS**, **Windows**, **Linux**, and **any Phone (iPhone & Android)** — no command-line needed once installed.
 
 **Release status:** experimental. Existing GitHub installer assets are legacy
-builds, not the new integrated Windows service installer. Version 1.0.14 still
-requires signing-provider approval and live Windows acceptance tests; do not
-treat source publication as a verified consumer release.
+builds, not the new integrated Windows service installer. The integrated service
+installer still requires publisher signing and live Windows acceptance tests.
+A separate unsigned standard Windows build supports normal desktop control
+with local UAC approval. Do not treat source publication or a successful package
+build as a verified consumer release.
 
 ## License
 
@@ -23,6 +25,23 @@ third-party copyrights.
     Windows builds require signing to be provisioned; no portable target is configured.
   - **Linux**: `DeskFlow-*.AppImage` and `.deb`
 - **Local Mac Build**: Running `npm --prefix desktop run dist:mac` creates `desktop/dist/DeskFlow-1.0.0-arm64.dmg` (or `.zip`) directly on your Mac.
+- **Personal-use Windows build (no system service)**: Run
+  `npm --prefix desktop run dist:win:standard` to build an x64 setup EXE and ZIP
+  in `desktop/dist/standard-windows/`. This separate package is unsigned and may
+  trigger Windows security warnings; it does not change Windows trust, UAC, or
+  the signed-service installer's checks. Setup installs for the current user
+  without installing a SYSTEM service or changing firewall rules. Quit the old
+  DeskFlow before installing, then open the new app and verify its version.
+  Windows may ask for network access. Approve UAC prompts locally on the host;
+  ordinary unelevated control cannot operate elevated apps. Do not use this
+  package to upgrade or remove an integrated native-service installation.
+  Install the updated build on both computers to receive both streaming fixes.
+  When cross-building from macOS/Linux, first restore the target's optional input
+  dependency with
+  `npm --prefix desktop install --os=win32 --cpu=x64 --ignore-scripts --no-save`.
+  The build fails if the Windows x64 native-input module is missing. Restore the
+  development machine's dependencies afterward with
+  `npm --prefix desktop install --ignore-scripts --no-save`.
 
 ### 2. Any Phone or Tablet (iPhone & Android — No App Store Required)
 DeskFlow includes an installable **Mobile & Web PWA** (`server/public/`) served automatically by both:
@@ -64,6 +83,12 @@ To connect from anywhere else (travel, mobile data, work):
   realtime-encodable. Encoder, network, and decoder queues are bounded; recovery
   keyframes are never dropped, so a congested link resumes instead of freezing.
   Use Auto when responsiveness matters more than maximum text sharpness.
+  True Color capture is capped at the same 30 FPS as its encoder, with only one
+  pending capture frame. Other presets request 15, 30, 60, or 120 FPS on both
+  capture and sender; these are ceilings, not guarantees. Hardware, display
+  refresh rate, and network capacity determine the delivered frame rate.
+  Reconnects reapply the selected preset, and late capture requests cannot
+  override a newer quality or display selection.
   Video bitrate settings are applied after SDP negotiation, with serialized
   parameter updates so quality changes do not modify read-only encoding state.
 - **Restart as Admin** releases the LAN port and single-instance lock before
@@ -76,7 +101,7 @@ To connect from anywhere else (travel, mobile data, work):
   The Windows setup wizard is configured to install the service and its runtime
   after explicit consent, and Windows requests the app's administrator privileges
   through its manifest. No user-run PowerShell setup is required.
-  Windows releases require verified publisher signatures; no trusted integrated
+  Integrated Windows service releases require verified publisher signatures; no trusted integrated
   installer is available until publisher signing is provisioned.
   This first version targets
   **up to 10 FPS on protected desktops**, not lossless/60 FPS or AnyDesk parity.
@@ -187,4 +212,5 @@ npm test                     # Run all server, crypto, and protocol tests
 npm run start:app            # Run desktop app in dev mode
 npm run start:server         # Run signaling + mobile PWA server locally
 npm --prefix desktop run dist:mac   # Build macOS .dmg & .zip installer
+npm --prefix desktop run dist:win:standard # Unsigned Windows x64, local UAC only
 ```

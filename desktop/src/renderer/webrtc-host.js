@@ -295,6 +295,7 @@ class DeskFlowHost {
   getQualityConstraints(quality) {
     switch (quality) {
       case 'rgb444':
+        return { maxFrameRate: 30, maxWidth: 4096, maxHeight: 4096, maxBitrate: 20_000_000 };
       case 'max120':
         return { maxFrameRate: 120, maxWidth: 4096, maxHeight: 4096, maxBitrate: 50_000_000 };
       case 'ultra':
@@ -344,6 +345,26 @@ class DeskFlowHost {
       for (const track of previous.getTracks()) track.stop();
     }
     return !session.closed;
+  }
+
+  async updateCapture(session, target, quality) {
+    const generation = (session.captureGeneration || 0) + 1;
+    session.captureGeneration = generation;
+    const stream = await this.captureDisplayStream(target.sourceId, quality);
+    if (session.closed || session.captureGeneration !== generation) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track) {
+      for (const unused of stream.getTracks()) unused.stop();
+      throw new Error('Screen capture returned no video track');
+    }
+    track.contentHint = quality === 'auto' ? 'motion' : 'text';
+    if (!await this.replaceCaptureStream(session, stream)) return;
+    if (session.captureGeneration !== generation) return;
+    session.activeDisplayId = target.id;
+    if (quality === 'rgb444') await this.startWebCodecs444(session);
   }
 
   async handleNativeDesktop(message) {
@@ -440,13 +461,15 @@ class DeskFlowHost {
           },
         },
       });
-    } catch {
+    } catch (error) {
+      console.warn('[Host] Screen capture size constraints failed; retrying with the selected FPS limit:', error);
       return navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
           mandatory: {
             chromeMediaSource: 'desktop',
             chromeMediaSourceId: sourceId,
+            maxFrameRate: q.maxFrameRate,
           },
         },
       });
@@ -667,16 +690,7 @@ class DeskFlowHost {
         const target = session.displays.find((d) => String(d.id) === String(msg.displayId));
         if (!target || !target.sourceId) return;
         try {
-          const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
-          const newTrack = newStream.getVideoTracks()[0];
-          if (newTrack) {
-            newTrack.contentHint = session.quality === 'auto' ? 'motion' : 'text';
-            if (!await this.replaceCaptureStream(session, newStream)) return;
-            session.activeDisplayId = target.id;
-            if (session.quality === 'rgb444') {
-              this.startWebCodecs444(session);
-            }
-          }
+          await this.updateCapture(session, target, session.quality);
         } catch (err) {
           console.warn('[Host] Display switch failed:', err);
         }
@@ -684,31 +698,24 @@ class DeskFlowHost {
       }
 
       case 'set-quality': {
-        session.quality = msg.quality || 'auto';
+        const quality = msg.quality || 'auto';
+        if (!['auto', 'ultra', 'max120', 'rgb444', 'balanced', 'low'].includes(quality)) {
+          console.warn('[Host] Unsupported stream quality:', quality);
+          return;
+        }
+        session.quality = quality;
         if (session.nativeActive) {
           this.sendControlToViewer(session, session.nativeFailed
             ? { ...this.nativeStatus, t: 'native-status' }
             : { t: 'native-desktop', active: true });
           return;
         }
-        if (session.quality === 'rgb444') {
-          this.startWebCodecs444(session);
-        } else {
-          this.stopWebCodecs444(session);
-        }
+        this.stopWebCodecs444(session);
         await this.applyBitrate(session, session.quality);
         const target = session.displays.find((d) => String(d.id) === String(session.activeDisplayId));
         if (target && target.sourceId) {
           try {
-            const newStream = await this.captureDisplayStream(target.sourceId, session.quality);
-            const newTrack = newStream.getVideoTracks()[0];
-            if (newTrack) {
-              newTrack.contentHint = session.quality === 'auto' ? 'motion' : 'text';
-              if (!await this.replaceCaptureStream(session, newStream)) return;
-              if (session.quality === 'rgb444') {
-                this.startWebCodecs444(session);
-              }
-            }
+            await this.updateCapture(session, target, quality);
           } catch (error) {
             console.warn('[Host] Quality capture change failed:', error);
           }
@@ -874,7 +881,7 @@ class DeskFlowHost {
     };
 
     try {
-      const processor = new MediaStreamTrackProcessor({ track });
+      const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
       const reader = processor.readable.getReader();
       state.reader = reader;
 

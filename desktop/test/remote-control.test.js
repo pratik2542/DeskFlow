@@ -386,7 +386,12 @@ test('True Color bounds latency without ever dropping recovery keyframes', async
   };
   const { context } = loadRenderer('webrtc-host.js', {
     AbortController, VideoEncoder: Encoder,
-    MediaStreamTrackProcessor: class { constructor() { this.readable = { getReader: () => reader }; } },
+    MediaStreamTrackProcessor: class {
+      constructor(options) {
+        assert.equal(options.maxBufferSize, 1, 'capture must retain only the latest pending frame');
+        this.readable = { getReader: () => reader };
+      }
+    },
   });
   const host = new context.window.DeskFlowHost({});
   const session = {
@@ -547,6 +552,109 @@ test('WebRTC negotiation prefers low-latency codecs without imposing a bitrate f
   assert.deepEqual(Array.from(negotiatedCodecs, (c) => c.mimeType),
     ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1']);
   assert.equal(offer.sdp.sdp, sdp);
+});
+
+test('capture and sender use the selected FPS for every quality profile', async () => {
+  const captures = [];
+  const parameters = [];
+  const { context } = loadRenderer('webrtc-host.js', {
+    navigator: { mediaDevices: {
+      async getUserMedia(constraints) { captures.push(constraints); return {}; },
+    } },
+  });
+  const host = new context.window.DeskFlowHost({});
+  const session = { videoSender: {
+    getParameters: () => ({ encodings: [{}] }),
+    async setParameters(value) { parameters.push(value); },
+  } };
+  for (const [quality, fps] of [
+    ['auto', 60], ['ultra', 60], ['max120', 120], ['rgb444', 30], ['balanced', 30], ['low', 15],
+  ]) {
+    await host.captureDisplayStream('portrait', quality);
+    await host.applyBitrate(session, quality);
+    assert.equal(captures.at(-1).video.mandatory.maxFrameRate, fps, quality);
+    assert.equal(parameters.at(-1).encodings[0].maxFramerate, fps, quality);
+  }
+});
+
+test('capture fallback preserves the requested FPS when size constraints are rejected', async () => {
+  const requests = [];
+  const warnings = [];
+  const { context } = loadRenderer('webrtc-host.js', {
+    console: { warn: (...args) => warnings.push(args) },
+    navigator: { mediaDevices: {
+      async getUserMedia(constraints) {
+        requests.push(constraints);
+        if (requests.length === 1) throw new Error('Unsupported capture dimensions');
+        return {};
+      },
+    } },
+  });
+  const host = new context.window.DeskFlowHost({});
+  await host.captureDisplayStream('portrait', 'low');
+  assert.equal(requests[1].video.mandatory.maxFrameRate, 15);
+  assert.equal(requests[1].video.mandatory.chromeMediaSourceId, 'portrait');
+  assert.equal(requests[1].video.mandatory.maxWidth, undefined);
+  assert.equal(warnings.length, 1);
+});
+
+test('late quality captures cannot replace the selected stream or restart an obsolete encoder', async () => {
+  const { context } = loadRenderer('webrtc-host.js');
+  const host = new context.window.DeskFlowHost({});
+  const pending = [];
+  const stopped = [];
+  const encoders = [];
+  host.captureDisplayStream = () => new Promise(resolve => pending.push(resolve));
+  host.startWebCodecs444 = async session => encoders.push(session.stream);
+  const stream = name => {
+    const track = { stop() { stopped.push(name); } };
+    return { getVideoTracks: () => [track], getTracks: () => [track] };
+  };
+  const original = stream('original');
+  const obsolete = stream('obsolete');
+  const latest = stream('latest');
+  const session = { stream: original };
+  const first = host.updateCapture(session, { id: 'one', sourceId: 'one' }, 'rgb444');
+  const second = host.updateCapture(session, { id: 'two', sourceId: 'two' }, 'balanced');
+  pending[1](latest);
+  await second;
+  pending[0](obsolete);
+  await first;
+  assert.equal(session.stream, latest);
+  assert.equal(session.activeDisplayId, 'two');
+  assert.deepEqual(stopped, ['original', 'obsolete']);
+  assert.deepEqual(encoders, []);
+  const closing = host.updateCapture(session, { id: 'one', sourceId: 'one' }, 'rgb444');
+  session.closed = true;
+  pending[2](stream('closed'));
+  await closing;
+  assert.equal(session.stream, latest);
+  assert.equal(stopped.at(-1), 'closed');
+});
+
+test('a newly opened control channel reapplies selected quality and restores its presentation', async () => {
+  const channels = new Map();
+  class Peer {
+    addTransceiver() { return {}; }
+    createDataChannel(name) {
+      const channel = {};
+      channels.set(name, channel);
+      return channel;
+    }
+    async createOffer() { return { type: 'offer', sdp: 'v=0' }; }
+    async setLocalDescription(description) { this.localDescription = description; }
+  }
+  const { viewer } = makeViewer({ RTCPeerConnection: Peer, RTCRtpReceiver: {} });
+  const sent = [];
+  viewer.selectedQuality = 'rgb444';
+  viewer.sendControl = message => sent.push({ ...message });
+  viewer.startHeartbeatAndClipboard = () => {};
+  let presentations = 0;
+  viewer.updateVideoPresentation = () => { presentations++; };
+  await viewer.startWebRTC();
+  channels.get('control').onopen();
+  assert.deepEqual(sent, [{ t: 'set-quality', quality: 'rgb444' }]);
+  assert.equal(presentations, 1);
 });
 
 test('Auto video adapts resolution under load while explicit sharp modes preserve it', async () => {

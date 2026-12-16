@@ -99,7 +99,7 @@ test('spoofed native service and malformed frame fail closed with an explicit er
   assert.equal(socket.writes.length, 1, 'never send input to an unauthenticated service');
 });
 
-test('a missing service key directs users to integrated setup, not manual files or scripts', (t) => {
+test('a missing optional service explains normal control and local UAC approval without exposing paths', (t) => {
   t.mock.method(console, 'warn', () => {});
   const client = new WindowsNativeClient({
     readFile() { throw Object.assign(new Error('missing bridge.key'), { code: 'ENOENT' }); },
@@ -107,7 +107,8 @@ test('a missing service key directs users to integrated setup, not manual files 
   });
   client.startSession('approved');
   assert.equal(client.status.state, 'unavailable');
-  assert.match(client.status.message, /trusted DeskFlow setup wizard/);
+  assert.match(client.status.message, /Normal remote control is available/);
+  assert.match(client.status.message, /approve administrator \(UAC\) prompts directly on the Windows PC/);
   assert.doesNotMatch(client.status.message, /bridge\.key|ENOENT|install\.ps1/);
 });
 

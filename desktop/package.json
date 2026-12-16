@@ -23,6 +23,7 @@
     "prepack": "npm run build:native && npm run sync:pwa",
     "dist:mac": "npm run prepack && electron-builder --mac --publish never",
     "dist:win": "node scripts/build-windows-installer.js",
+    "dist:win:standard": "npm run sync:pwa && electron-builder --config build/windows-standard.cjs --win --x64 --publish never",
     "dist:linux": "npm run sync:pwa && electron-builder --linux --publish never",
     "test": "node --test test/*.test.js"
   },

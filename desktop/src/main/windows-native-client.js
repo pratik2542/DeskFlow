@@ -80,7 +80,7 @@ class WindowsNativeClient extends EventEmitter {
       if (key.length !== 32) throw new Error('Invalid native-host installation key');
     } catch (error) {
       const message = error.code === 'ENOENT'
-        ? 'Windows system support is not installed. Use the trusted DeskFlow setup wizard to install or repair it.'
+        ? 'Protected Windows desktop support is not installed. Normal remote control is available; approve administrator (UAC) prompts directly on the Windows PC.'
         : error.code === 'EACCES' || error.code === 'EPERM'
           ? 'Windows denied access to DeskFlow system support. Approve its administrator launch prompt or repair it with the trusted setup wizard.'
           : `Windows system support is unavailable: ${error.message}. Repair it with the trusted DeskFlow setup wizard.`;
